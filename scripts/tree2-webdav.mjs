@@ -59,7 +59,7 @@ export function createWebdavHandler({
   ingestPush,     // 可选：入库推送队列（主服务注入），WebDAV 上传后也要通知
   stageOf = (name) => (/^[ABCDEFGHZ]/i.test(name) ? name.slice(0, 1).toUpperCase() : '省外'),
   typeOf = () => '考试',
-  yearLabel = (y) => `${y}届`,
+  yearLabel = (y) => (/^\d{4}$/.test(String(y)) ? `${y}届` : String(y)),
   log = () => {},
 }) {
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -67,8 +67,9 @@ export function createWebdavHandler({
     // 同时接受 "2027" 和 "2027届"：根目录列出的 displayname 是「2027届」，
     // 但 href 是 /webdav/2027/。有客户端（RaiDrive 实测）按 displayname 拼子路径，
     // 只认数字就会 400，表现为「批次目录打开是空的」。这里把「届」当别名。
+    // 届别 id 现在也放宽为安全短 id（如 2026高考），与站点保持一致。
     const s = String(y || '').trim().replace(/届$/, '');
-    if (!/^\d{4}$/.test(s)) throw Object.assign(new Error('届别不合法'), { status: 400 });
+    if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(s)) throw Object.assign(new Error('届别不合法'), { status: 400 });
     return s;
   };
   const badSeg = (s) => !s || s === '.' || s === '..' || /[\\/\x00-\x1f]/.test(s);
@@ -130,7 +131,7 @@ export function createWebdavHandler({
 
   async function listYears() {
     const files = await fsp.readdir(dataDir).catch(() => []);
-    return files.filter((f) => /^\d{4}\.json$/.test(f)).map((f) => f.slice(0, 4)).sort().reverse();
+    return files.filter((f) => f.endsWith('.json') && f !== 'seasons.json').map((f) => f.replace(/\.json$/, '')).sort().reverse();
   }
 
   async function resolve(segs) {

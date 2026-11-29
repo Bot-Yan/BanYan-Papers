@@ -521,7 +521,7 @@ function renderSiteHome() {
       (s) => `
       <a class="t2-year-card" href="/?s=${esc(s.id)}" data-s="${esc(s.id)}">
         <div class="t2-year-top"><span>备考资料</span><span aria-hidden="true">↗</span></div>
-        <h3>${esc(String(s.id))}<small>届</small></h3>
+        <h3>${esc(s.title || String(s.id))}</h3>
         <p>${esc(s.subtitle || `${s.files || 0} 个文件 · ${fmtSize(s.bytes || 0)}`)}</p>
         <span class="t2-year-go">查看资料目录 →</span>
       </a>`,
@@ -534,7 +534,7 @@ function renderSiteHome() {
       <div class="t2-kicker">福建高考 · 备考资料库</div>
       <h1 class="t2-title">少一点找题，<br>多一点<em>安心备考。</em></h1>
       <p class="t2-deck">把省内各届备考资料整理在一起：原卷、答案、听力与解析，<br>按考试批次归档，选好届别一站直达。</p>
-      ${lastSeason ? `<a class="t2-btn primary" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;text-decoration:none" href="/?s=${esc(lastSeason.id)}">继续浏览 ${esc(lastSeason.id)} 届 →</a>` : ''}
+      ${lastSeason ? `<a class="t2-btn primary" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;text-decoration:none" href="/?s=${esc(lastSeason.id)}">继续浏览 ${esc(lastSeason.title || lastSeason.id)} →</a>` : ''}
     </section>
     <section class="t2-site-years">
       <h3 style="font-family:var(--serif);margin:0 0 12px">从你的届别开始</h3>

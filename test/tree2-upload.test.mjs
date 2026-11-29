@@ -522,6 +522,18 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(full.body.batches[0].tree.c[0].c[0].o, 1, '整份清单也带在线标记');
   });
 
+  await t.test('non-year season id (2026高考) works end to end', async () => {
+    const id = '2026高考';
+    await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', year: id, title: '2026 高考', totals: { batches: 0, files: 0, bytes: 0, online: 0 }, kinds: {}, stages: {}, batches: [] }));
+    const index = await api(`seasons/${encodeURIComponent(id)}/index`);
+    assert.equal(index.status, 200);
+    assert.equal(index.body.title, '2026 高考');
+    assert.deepEqual(index.body.batches, []);
+    const full = await api(`seasons/${encodeURIComponent(id)}`);
+    assert.equal(full.status, 200);
+    assert.equal(full.body.year, id);
+  });
+
   await t.test('short link requires the pin and throttles guessing', async () => {
     const year = '2034';
     const entry = { t: 'f', n: 'short.pdf', k: file.key, s: file.bytes.length };

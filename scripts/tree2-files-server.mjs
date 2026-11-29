@@ -342,8 +342,15 @@ function safeKey(k) {
 const objPath = (key) => path.join(OBJECTS, safeKey(key));
 
 function safeYear(y) {
-  if (!/^\d{4}$/.test(String(y || ''))) throw new HttpError(400, '届别不合法');
-  return String(y);
+  // 届别 id：历史上是四位年份；现在放宽为「字母/数字/CJK 开头的短 id」
+  //（如 2026高考），让高考真题这类合集能与届别平级。名字沿用 safeYear
+  //（调用点多，避免大面积改动）。id 在 URL 路径里是百分号编码的，先解码
+  // 再校验；禁止 . / \ 与空白：id 会拼进清单文件名，不能留路径穿越的口子。
+  let s = String(y || '').trim();
+  try { s = decodeURIComponent(s); } catch { throw new HttpError(400, '届别 id 不合法'); }
+  s = s.trim();
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(s)) throw new HttpError(400, '届别 id 不合法');
+  return s;
 }
 
 /**
@@ -459,7 +466,7 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)$/, async (req, res, [, year]) => {
 // 搜索/收藏/文件深链才回退到上面的整份清单。
 route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/index$/, async (req, res, [, year]) => {
   requireRead(req);
-  safeYear(year);
+  year = safeYear(year);
   const raw = await fsp.readFile(path.join(cfg.data, `${year}.json`), 'utf8').catch(() => null);
   if (!raw) throw new HttpError(404, '这一届的清单还没生成');
   const m = JSON.parse(raw);
@@ -504,7 +511,7 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/index$/, async (req, res, [, year
 // 第二段既可以是批次 folderId，也可以是批次名（早期数据没分配 folderId 也能用）。
 route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/batches\/([^/]+)$/, async (req, res, [, year, rawId]) => {
   requireRead(req);
-  safeYear(year);
+  year = safeYear(year);
   let id = rawId;
   try { id = decodeURIComponent(rawId); } catch { /* 原样用 */ }
   const m = await readManifestFile(year).catch((error) => {
@@ -540,7 +547,7 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/batches\/([^/]+)$/, async (req, r
 
 route('GET', /^\/api\/tree2\/storage\/([^/]+)$/, async (req, res, [, year]) => {
   requireRead(req);
-  safeYear(year);
+  year = safeYear(year);
   // 只报这一届清单里、且字节真的在盘上的键——对象库是全届共用的内容寻址存储，
   // 直接 readdir 会把别的届的文件也算进来，主页的「可预览」数就串了
   const objects = await objectKeys();
@@ -569,7 +576,7 @@ route('GET', /^\/api\/tree2\/nd-share$/, async (req, res, m, url) => {
 
 route('GET', /^\/api\/tree2\/files\/([^/]+)$/, async (req, res, [, year], url) => {
   requireRead(req);
-  safeYear(year);
+  year = safeYear(year);
   const sha = String(url.searchParams.get('h') || '').toLowerCase();
 
   // ① 秒传探测：内容哈希 → 文件是否已在库
@@ -835,7 +842,7 @@ async function keyMetaMap() {
   if (hit && Date.now() - hit.at < 30000) return hit.map;
   const map = new Map();
   const files = await fsp.readdir(cfg.data).catch(() => []);
-  for (const f of files.filter((x) => /^\d{4}\.json$/.test(x))) {
+  for (const f of files.filter((x) => x.endsWith('.json') && x !== 'seasons.json')) {
     const year = f.slice(0, 4);
     const m = await readManifestFile(year).catch(() => null);
     if (!m) continue;
@@ -856,7 +863,7 @@ function shareSourceFolder(shareUrl) {
   const from = shareUrl.searchParams.get('from');
   if (!from?.startsWith('/d/')) return '';
   const folder = new URL(from, base);
-  return folder.origin === base && /^\/d\/(?:id\/)?\d{4}\/.+/.test(folder.pathname) ? folder.pathname : '';
+  return folder.origin === base && /^\/d\/(?:id\/)?[^/]+\/.+/.test(folder.pathname) ? folder.pathname : '';
 }
 
 /** 文件分享页：按类型加载站内预览，并提供单独的下载入口。 */
@@ -1013,7 +1020,7 @@ ${shareFooter}
 /** 清单里最新的届别年份（分享落地页对不在清单里的键兜底用，别硬编码 2026）。 */
 async function latestManifestYear() {
   const files = await fsp.readdir(cfg.data).catch(() => []);
-  const years = files.filter((f) => /^\d{4}\.json$/.test(f)).map((f) => f.slice(0, 4)).sort();
+  const years = files.filter((f) => f.endsWith('.json') && f !== 'seasons.json').map((f) => f.replace(/\.json$/, '')).sort();
   return years[years.length - 1] || '';
 }
 
@@ -1030,7 +1037,7 @@ const scriptJson = value => JSON.stringify(JSON.stringify(value)).replaceAll('<'
 route('GET', /^\/api\/tree2\/vinyl\/playlist\.js$/, (req, res) =>
   serveStatic(req, res, '/tree2/music-playlist.js'));
 
-route('GET', new RegExp(`^/api/tree2/vinyl/(\\d{4})/${vinylTrack}$`), async (req, res, [, year, track], url) => {
+route('GET', new RegExp(`^/api/tree2/vinyl/([^/]+)/${vinylTrack}$`), async (req, res, [, year, track], url) => {
   requireRead(req);
   const key = vinylKey(track);
   const stat = await fsp.stat(objPath(key)).catch(error => {
@@ -1075,7 +1082,7 @@ ${standalone ? `<div class="t2-nd-top">${shareCloseLink(sourceFolder, year, 't2-
   res.end(req.method === 'HEAD' ? undefined : html);
 });
 
-route('GET', new RegExp(`^/api/tree2/vinyl/(\\d{4})/share/(s|d|img)/${vinylTrack}$`), async (req, res, [, , type, track]) => {
+route('GET', new RegExp(`^/api/tree2/vinyl/([^/]+)/share/(s|d|img)/${vinylTrack}$`), async (req, res, [, , type, track]) => {
   requireRead(req);
   if (type === 'img') return serveStatic(req, res, '/tree2/assets/vinyl-cover.png');
   const key = vinylKey(track);
@@ -1167,7 +1174,7 @@ route('GET', /^\/s\/([A-Za-z0-9]{4,64})$/, async (req, res, [, id]) => {
   }
   mutateShares(async (list) => list.map((s) => (s.id === entry.id ? { ...s, visits: (s.visits || 0) + 1 } : s))).catch(() => {});
   if (!cfg.privateRead && AUDIO_EXT.has(path.extname(entry.key || '')) && entry.key === vinylKey(path.basename(entry.key))) {
-    const year = /^\d{4}$/.test(entry.season) ? entry.season : (await latestManifestYear()) || '2026';
+    const year = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(entry.season) ? entry.season : (await latestManifestYear()) || '2026';
     return redirectVinyl(req, res, year, safeKey(entry.key));
   }
   // 音频：优先使用注册表里的黑胶页映射，否则走落地页。
@@ -1268,8 +1275,9 @@ ${SHARE_PAGE_THEME}<style>${SHARE_PAGE_CSS}</style></head><body><main><div class
 <div class="empty-share">${shareIcon('warning')}</div><h1>原目录已移除</h1>${next}</div>${shareFooter}</main></body></html>`);
 }
 
-route('GET', /^\/d\/id\/(\d{4})\/([^/]+)$/, async (req, res, [, year, id]) => {
+route('GET', /^\/d\/id\/([^/]+)\/([^/]+)$/, async (req, res, [, year, id]) => {
   requireRead(req);
+  year = safeYear(year); // 解码 + 校验（此前这条路由没校验年份段）
   if (!isFolderId(id)) return sendMissingFolder(req, res, year);
   const manifest = await readManifestFile(year).catch(error => {
     if (error.code === 'ENOENT') return null;
@@ -1284,7 +1292,7 @@ route('GET', /^\/d\/id\/(\d{4})\/([^/]+)$/, async (req, res, [, year, id]) => {
 
 route('GET', /^\/d\/([^/]+)\/(.+)$/, async (req, res, m) => {
   requireRead(req);
-  const year = safeYear(decodeURIComponent(m[1]));
+  const year = safeYear(m[1]);
   let segs;
   try {
     segs = decodeURIComponent(m[2]).split('/').map((s) => s.trim()).filter(Boolean);
@@ -1365,7 +1373,7 @@ function findManifestFolder(manifest, segs) {
 
 route('GET', /^\/api\/tree2\/zip\/([^/]+)\/(.+)$/, async (req, res, m) => {
   requireRead(req);
-  const year = safeYear(decodeURIComponent(m[1]));
+  const year = safeYear(m[1]);
   let segs;
   try {
     segs = decodeURIComponent(m[2]).split('/').map((s) => s.trim()).filter(Boolean);
@@ -1530,7 +1538,7 @@ async function collectGarbage(keys) {
   if (!list.length) return deleted;
   const refChunks = [];
   try {
-    for (const f of (await fsp.readdir(cfg.data)).filter((f) => /^\d{4}\.json$/.test(f))) {
+    for (const f of (await fsp.readdir(cfg.data)).filter((f) => f.endsWith('.json') && f !== 'seasons.json')) {
       refChunks.push(await fsp.readFile(path.join(cfg.data, f), 'utf8'));
     }
     for (const f of [ND_MAP_FILE, ND_SHARE_FILE, SHARES_FILE]) {
@@ -2046,7 +2054,7 @@ route('GET', /^\/$/, async (req, res, m, url) => {
     return res.end();
   }
   const files = await fsp.readdir(cfg.data).catch(() => []);
-  const years = files.filter((f) => /^\d{4}\.json$/.test(f)).map((f) => f.slice(0, 4)).sort();
+  const years = files.filter((f) => f.endsWith('.json') && f !== 'seasons.json').map((f) => f.replace(/\.json$/, '')).sort();
   const addr = req.headers.host || '127.0.0.1:8787';
   const api = `http://${addr}`;
   const row = (label, href, note) =>
