@@ -6,7 +6,7 @@
 //   * 在线状态来自 /api/tree2/storage：有真实字节的文件才能预览/下载，其余走网盘兜底。
 
 // 版本号：改动这三个文件时同步递增，让浏览器一定拿到新的（见 index.html 里的 ?v=）。
-import { listSeasons, loadSeason, loadSeasonIndex, loadBatch, searchYear, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261127-search';
+import { listSeasons, loadSeasonIndex, loadBatch, searchYear, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261130-fav';
 import { kindOf, canRender, extOf, render, disposePdf, disposeWord } from './preview.js?v=20261116-word-layout';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -275,15 +275,6 @@ async function ensureBatch(batchNode) {
     });
   batchInFlight.set(key, p);
   return p;
-}
-
-/** 整年完整清单：仅当深链按批次名找不到对应批次时兜底拉取（loadSeason 有内存缓存）。 */
-async function ensureFull() {
-  if (state.manifest.fullLoaded) return;
-  const full = await loadSeason(state.query.s);
-  full.recent = (state.manifest && state.manifest.recent) || full.recent;
-  state.manifest = full;
-  full.fullLoaded = true;
 }
 
 const searchInFlight = new Map();
@@ -997,20 +988,17 @@ function renderSearchResults(main) {
   for (const h of hits) ul.appendChild(fileRow(h.file, h.path, false, state.query.s));
 }
 
-/** 收藏夹视图：跨届列出收藏的文件（loadSeason 有缓存，重复打开很快）。 */
+/** 收藏夹视图：收藏存在本浏览器，打开时把 key 批量发给服务端反查元数据（不再逐届拉整份清单）。 */
 async function renderFavorites(main) {
   const want = state.query.fav; // 过期渲染守卫：await 期间用户点去别处就丢弃
   const hits = [];
-  for (const s of state.seasons) {
-    const m = await loadSeason(String(s.id)).catch(() => null);
-    if (!m) continue;
-    const walk = (node, pathStr) => {
-      for (const c of node.c || []) {
-        if (c.t === 'd') walk(c, pathStr ? pathStr + '/' + c.n : c.n);
-        else if (favHas(c.k)) hits.push({ file: c, path: pathStr, season: String(s.id) });
-      }
-    };
-    for (const b of m.batches || []) walk(b.tree, b.name);
+  try {
+    if (favSet.size) {
+      const data = await resolveFavorites([...favSet]);
+      for (const f of data.found || []) hits.push({ file: f, path: f.path, season: String(f.year) });
+    }
+  } catch (e) {
+    toast(`收藏加载失败：${e.message || e}`, true);
   }
   hits.sort((a, b) => (a.path + a.file.n).localeCompare(b.path + b.file.n, 'zh-Hans-CN', { numeric: true }));
   if (state.query.fav !== want) return; // 已经不在收藏视图了
@@ -1662,19 +1650,17 @@ async function renderAll() {
   renderSeasons(); // 顶部届别按钮的高亮（aria-current）也要跟着当前届走
   try {
     // 懒加载的路由分派：搜索走服务端搜索接口（剪枝结果合并进索引）；
-    // 文件深链只要对应批次；目录深链只要对应批次。
+    // 文件/目录深链只要对应批次；批次找不到（旧链接、已改名）时各视图自己回首页，不再拉整份清单。
     if (!state.query.q && state.manifest && state.manifest.searchMerged) restoreSearch();
     if (state.query.q) await ensureSearch(state.query.s, state.query.q);
     else if (state.query.f) {
       const fparts = seg(state.query.f);
       const fb = batchByName(fparts[0]);
       if (fb && !fb.tree.c) await ensureBatch(fb.tree);
-      else if (!fb) await ensureFull();
     } else if (state.query.p && !isStage(state.query.p)) {
       const parts = seg(state.query.p);
       const b = batchByName(parts[0]);
       if (b && !b.tree.c) await ensureBatch(b.tree);
-      else if (!b) await ensureFull();
     }
   } catch (e) {
     toast(`数据加载失败：${e.message || e}`, true);

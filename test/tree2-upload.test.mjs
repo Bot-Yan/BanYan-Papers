@@ -567,6 +567,32 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal((await api('search/9999?q=a')).status, 404);
   });
 
+  await t.test('favorites resolve: keys across batches without full manifests', async () => {
+    const year = '2036';
+    const key1 = '11/' + '1'.repeat(64) + '.pdf';
+    const key2 = '22/' + '2'.repeat(64) + '.pdf';
+    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
+      { name: '甲批次', tree: { n: '甲批次', t: 'd', c: [
+        { t: 'd', n: '子目录', c: [{ t: 'f', n: '甲卷.pdf', s: 9, k: key1, e: '.pdf', w: '2026-11-30' }] },
+      ] } },
+      { name: '乙批次', tree: { n: '乙批次', t: 'd', c: [{ t: 'f', n: '乙卷.pdf', s: 3, k: key2, e: '.pdf' }] } },
+    ] }));
+    const ghost = '99/' + '9'.repeat(64) + '.pdf';
+    const res = await api('favorites', { method: 'POST', body: { keys: [key1, key2, ghost] } });
+    assert.equal(res.status, 200);
+    const a = res.body.found.find(f => f.k === key1);
+    assert.equal(a.year, year);
+    assert.equal(a.path, '甲批次/子目录', '路径 = 批次名 + 子目录链');
+    assert.equal(a.n, '甲卷.pdf');
+    assert.equal(a.s, 9);
+    assert.equal(a.w, '2026-11-30');
+    assert.equal(a.o, 0, '对象不在库里不标在线');
+    assert.equal(res.body.found.find(f => f.k === key2).path, '乙批次');
+    assert.deepEqual(res.body.missing, [ghost], '查不到的 key 原样回报');
+    // 空键 400
+    assert.equal((await api('favorites', { method: 'POST', body: { keys: [] } })).status, 400);
+  });
+
   await t.test('non-year season id (2026高考) works end to end', async () => {
     const id = '2026高考';
     await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', year: id, title: '2026 高考', totals: { batches: 0, files: 0, bytes: 0, online: 0 }, kinds: {}, stages: {}, batches: [] }));

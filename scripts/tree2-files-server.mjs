@@ -585,6 +585,42 @@ route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, year], url) 
   json(res, 200, { year: id, q, total, batches }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
+// 收藏夹反查：收藏只存内容 key（本浏览器 localStorage），打开收藏夹时前端把 key 批量发来，
+// 服务端扫各届清单换回文件元数据——省掉此前「每届拉一份整清单」（30~100KB × 届数）。
+route('POST', /^\/api\/tree2\/favorites$/, async (req, res) => {
+  requireRead(req);
+  let body;
+  try { body = JSON.parse((await readBody(req, 64 * 1024)) || '{}'); } catch { throw new HttpError(400, '请求体不是 JSON'); }
+  const wanted = new Set();
+  if (Array.isArray(body.keys)) for (const k of body.keys) if (typeof k === 'string' && k && k.length <= 300) wanted.add(k);
+  if (!wanted.size) throw new HttpError(400, 'keys 不能为空');
+  if (wanted.size > 500) throw new HttpError(400, '收藏太多了（上限 500）');
+  const objects = await objectKeysCached();
+  const files = (await fsp.readdir(cfg.data).catch(() => [])).filter((x) => x.endsWith('.json') && x !== 'seasons.json');
+  const found = [];
+  const matched = new Set();
+  for (const f of files) {
+    const id = f.slice(0, -5);
+    const m = await readManifestFile(id).catch(() => null);
+    if (!m) continue;
+    for (const b of m.batches || []) {
+      const walk = (n, pathStr) => {
+        for (const c of n.c || []) {
+          if (c.t === 'd') walk(c, `${pathStr}/${c.n}`);
+          else if (wanted.has(c.k)) {
+            // 同一内容多个文件名（重命名/重复卷）都列出来，与旧前端行为一致
+            matched.add(c.k);
+            found.push({ year: id, path: pathStr, n: c.n, s: c.s || 0, h: c.h, k: c.k, e: c.e || '', w: c.w || '', o: objects.has(c.k) ? 1 : 0 });
+          }
+        }
+      };
+      walk(b.tree || {}, b.name || '');
+    }
+  }
+  const missing = [...wanted].filter((k) => !matched.has(k));
+  json(res, 200, { found, missing }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+});
+
 route('GET', /^\/api\/tree2\/storage\/([^/]+)$/, async (req, res, [, year]) => {
   requireRead(req);
   year = safeYear(year);
@@ -2140,7 +2176,6 @@ ${SHARE_PAGE_THEME}
 <p class="deck">静态页面 + 清单 + 文件字节。下面每个链接都能直接点。</p>
 <table>
 ${row('资料库页面', `/tree2/index.html?api=${api}`, '目录树、搜索、在线预览、上传')}
-${row('渲染自检', `/tree2/selftest.html?api=${api}`, '把已入库的文件逐类型渲染一遍并计时')}
 ${row('健康检查', '/api/tree2/health', '存储路径、清单数、已入库对象数')}
 ${row('届别索引', '/api/tree2/seasons', years.join(' / ') || '还没有清单')}
 ${years.map((y) => row(`${y} 届清单`, `/api/tree2/seasons/${y}`, '目录树 + 每个文件的 sha256 / 存储键')).join('')}

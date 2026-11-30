@@ -188,6 +188,11 @@ export async function searchYear(year, q) {
   return request(`/api/tree2/search/${encodeURIComponent(year)}?q=${encodeURIComponent(q)}`);
 }
 
+/** 收藏反查：把本浏览器收藏的内容 key 批量换成文件元数据（服务端扫清单，响应只有命中条目）。 */
+export async function resolveFavorites(keys) {
+  return request('/api/tree2/favorites', { method: 'POST', body: { keys } });
+}
+
 /** 存储状态：这个赛季有哪些文件已经有真实字节（可在线预览/下载）。 */
 export async function storageState(season) {
   const data = await request(`/api/tree2/storage/${encodeURIComponent(season)}`).catch(() => null);
