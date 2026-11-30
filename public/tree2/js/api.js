@@ -183,6 +183,11 @@ export async function loadBatch(year, folderId) {
   return data;
 }
 
+/** 服务端搜索：按文件名/路径拼音链匹配，返回剪枝后的批次子树（前端合并渲染）。 */
+export async function searchYear(year, q) {
+  return request(`/api/tree2/search/${encodeURIComponent(year)}?q=${encodeURIComponent(q)}`);
+}
+
 /** 存储状态：这个赛季有哪些文件已经有真实字节（可在线预览/下载）。 */
 export async function storageState(season) {
   const data = await request(`/api/tree2/storage/${encodeURIComponent(season)}`).catch(() => null);

@@ -545,6 +545,46 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/batches\/([^/]+)$/, async (req, r
   res.end(JSON.stringify(body));
 });
 
+// 全局搜索：在服务端按「文件名 / 路径拼音链」匹配，返回剪枝后的批次子树。
+// 前端把剪枝子树合并进当前索引即可渲染，不再回退整份清单。q 为空 => 400。
+route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, year], url) => {
+  requireRead(req);
+  const id = safeYear(year);
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  if (!q) throw new HttpError(400, '搜索词不能为空');
+  const m = await readManifestFile(id).catch((error) => {
+    if (error.code === 'ENOENT') throw new HttpError(404, '这一届的清单还没生成');
+    throw error;
+  });
+  const objects = await objectKeysCached();
+  const batches = [];
+  let total = 0;
+  for (const b of m.batches || []) {
+    // 返回值与「批次懒加载」接口同构（减掉 root 里的 s/m 字段），前端合并渲染零适配
+    const walk = (n, pathPy) => {
+      const here = pathPy + (n.p || '');
+      const out = { n: n.n, t: n.t, folderId: n.folderId, p: n.p || '', c: [] };
+      for (const c of n.c || []) {
+        if (c.t === 'd') {
+          const sub = walk(c, here);
+          if (sub.c.length) out.c.push(sub);
+        } else {
+          const filePy = here + (c.p || '');
+          const hit = c.n.toLowerCase().includes(q) || filePy.includes(q);
+          if (!hit) continue;
+          total++;
+          out.c.push({ n: c.n, t: 'f', s: c.s || 0, h: c.h, k: c.k, e: c.e || '', w: c.w || '', p: c.p || '', o: objects.has(c.k) ? 1 : 0 });
+        }
+      }
+      return out;
+    };
+    const root = b.tree || {};
+    const tree = walk(root, '');
+    if (tree.c.length) batches.push({ name: b.name, stage: b.stage, type: b.type, date: b.date, files: tree.c.length, folderId: root.folderId, tree });
+  }
+  json(res, 200, { year: id, q, total, batches }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+});
+
 route('GET', /^\/api\/tree2\/storage\/([^/]+)$/, async (req, res, [, year]) => {
   requireRead(req);
   year = safeYear(year);

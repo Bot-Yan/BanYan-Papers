@@ -522,6 +522,51 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(full.body.batches[0].tree.c[0].c[0].o, 1, '整份清单也带在线标记');
   });
 
+  await t.test('server search: pinyin chain, pruning, online flag, empty q, unknown year', async () => {
+    const year = '2035';
+    const hash = 'd'.repeat(64);
+    const key = `dd/${hash}.pdf`;
+    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
+      { name: 'F1 福州一检', stage: 'F', type: '质检', tree: { n: 'F1 福州一检', t: 'd', p: 'fzyj', c: [
+        { t: 'd', n: '数学', p: 'sx', c: [
+          { t: 'f', n: '数学试卷.pdf', s: 8, h: hash, k: key, e: '.pdf', p: 'sj' },
+          { t: 'f', n: '数学答案.pdf', s: 4, h: 'e'.repeat(64), k: 'ee/' + 'e'.repeat(64) + '.pdf', e: '.pdf', p: 'da' },
+        ] },
+      ] } },
+      { name: 'G1 省质检', stage: 'G', type: '质检', tree: { n: 'G1 省质检', t: 'd', p: 'szj', c: [
+        { t: 'f', n: '语文卷.pdf', s: 6, h: 'f'.repeat(64), k: 'ff/' + 'f'.repeat(64) + '.pdf', e: '.pdf', p: 'ywj' },
+      ] } },
+    ] }));
+    await mkdir(join(store, 'objects', 'dd'), { recursive: true });
+    await writeFile(join(store, 'objects', 'dd', hash + '.pdf'), 'pdfbytes');
+    // 在线标记走 objectKeysCached（10s TTL，早前用例已把缓存捂热）——等缓存过期才能看到刚落盘的对象
+    await new Promise(r => setTimeout(r, 10100));
+
+    // 拼音链命中：批次+目录+文件首字母连起来搜
+    const chain = await api(`search/${year}?q=${encodeURIComponent('fzyjsxda')}`);
+    assert.equal(chain.status, 200);
+    assert.equal(chain.body.total, 1, '全链拼音只命中数学答案');
+    const dir = chain.body.batches[0].tree.c[0];
+    assert.equal(dir.n, '数学', '只保留命中文件所在的目录');
+    assert.equal(dir.c[0].n, '数学答案.pdf');
+    assert.equal(dir.c[0].o, 0, '不在对象库里的文件不标在线');
+
+    // 批次拼音命中：没命中的批次不出现在结果里，在库文件要标在线
+    const wide = await api(`search/${year}?q=fzyj`);
+    assert.equal(wide.body.total, 2);
+    assert.equal(wide.body.batches[0].tree.c[0].c.find(f => f.n === '数学试卷.pdf').o, 1, '在库文件要标在线');
+    assert.equal(wide.body.batches.some(b => b.name === 'G1 省质检'), false, '没命中的批次不出现在结果里');
+
+    // 中文文件名命中
+    const cn = await api(`search/${year}?q=${encodeURIComponent('语文')}`);
+    assert.equal(cn.body.total, 1);
+    assert.equal(cn.body.batches[0].name, 'G1 省质检');
+
+    // 空词 400；不存在的届别 404
+    assert.equal((await api(`search/${year}?q=`)).status, 400);
+    assert.equal((await api('search/9999?q=a')).status, 404);
+  });
+
   await t.test('non-year season id (2026高考) works end to end', async () => {
     const id = '2026高考';
     await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', year: id, title: '2026 高考', totals: { batches: 0, files: 0, bytes: 0, online: 0 }, kinds: {}, stages: {}, batches: [] }));

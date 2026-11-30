@@ -6,7 +6,7 @@
 //   * 在线状态来自 /api/tree2/storage：有真实字节的文件才能预览/下载，其余走网盘兜底。
 
 // 版本号：改动这三个文件时同步递增，让浏览器一定拿到新的（见 index.html 里的 ?v=）。
-import { listSeasons, loadSeason, loadSeasonIndex, loadBatch, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261126-lazy';
+import { listSeasons, loadSeason, loadSeasonIndex, loadBatch, searchYear, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261127-search';
 import { kindOf, canRender, extOf, render, disposePdf, disposeWord } from './preview.js?v=20261116-word-layout';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -277,13 +277,55 @@ async function ensureBatch(batchNode) {
   return p;
 }
 
-/** 整年的完整清单：搜索/收藏这类需要全量数据的视图才拉（loadSeason 有内存缓存）。 */
+/** 整年完整清单：仅当深链按批次名找不到对应批次时兜底拉取（loadSeason 有内存缓存）。 */
 async function ensureFull() {
   if (state.manifest.fullLoaded) return;
   const full = await loadSeason(state.query.s);
   full.recent = (state.manifest && state.manifest.recent) || full.recent;
   state.manifest = full;
   full.fullLoaded = true;
+}
+
+const searchInFlight = new Map();
+
+/** 服务端搜索：把返回的剪枝批次子树合并进当前索引，左树/右侧都只显示命中内容。 */
+async function ensureSearch(year, q) {
+  // 同一个词已合并过就不再请求（打字防抖后连续 renderAll 会重复进来）
+  if (state.manifest.searchMerged && state.manifest.searchQ === q) return;
+  // 同词并发去重：上一次请求还没回来时，后续 renderAll 共用同一个 promise
+  const key = `${year}/${q}`;
+  const pending = searchInFlight.get(key);
+  if (pending) return pending;
+  const task = (async () => {
+    const data = await searchYear(year, q);
+    for (const b of state.manifest.batches) {
+      // 无条件暂存现状（含还没懒加载、tree.c 为 undefined 的批次），退出搜索时原样还原
+      b.treeStash = b.tree.c;
+      const sb = data.batches.find((x) => x.name === b.name);
+      b.tree.c = sb ? sb.tree.c : undefined;
+    }
+    state.manifest.searchMerged = true;
+    state.manifest.searchQ = q;
+  })();
+  searchInFlight.set(key, task);
+  try {
+    await task;
+  } finally {
+    searchInFlight.delete(key);
+  }
+}
+
+/** 退出搜索：把搜索期间被剪枝覆盖的批次子树还原成原样（undefined → 回到懒加载态）。 */
+function restoreSearch() {
+  if (!state.manifest || !state.manifest.searchMerged) return;
+  for (const b of state.manifest.batches) {
+    if ('treeStash' in b) {
+      b.tree.c = b.treeStash;
+      delete b.treeStash;
+    }
+  }
+  state.manifest.searchMerged = false;
+  state.manifest.searchQ = '';
 }
 
 // ---------------------------------------------------------------- 路由
@@ -930,7 +972,7 @@ function renderSearchResults(main) {
       }
     }
   };
-  for (const b of state.manifest.batches) walk(b.tree, b.name);
+  for (const b of state.manifest.batches) walk(b.tree, b.name, b.tree.p || '');
   hits.sort((a, b) => (a.path + a.file.n).localeCompare(b.path + b.file.n, 'zh-Hans-CN', { numeric: true }));
   const bytes = hits.reduce((n, h) => n + (h.file.s || 0), 0);
   const online = hits.filter((h) => isOnline(h.file)).length;
@@ -1510,14 +1552,12 @@ function wire() {
         openBeforeSearch = null;
         state.query.q = '';
         writeUrl(false);
-        renderTree();
-        renderMain();
+        renderAll(); // renderAll 里会把剪枝的批次子树还原（restoreSearch）
         return;
       }
       state.query.q = next;
       writeUrl(false);
-      renderTree();
-      renderMain();
+      renderAll(); // 搜索走服务端接口：ensureSearch 在 renderAll 的路由分派里
     }, 160);
   });
 
@@ -1621,8 +1661,10 @@ async function renderAll() {
   if (search && document.activeElement !== search) search.value = state.query.q;
   renderSeasons(); // 顶部届别按钮的高亮（aria-current）也要跟着当前届走
   try {
-    // 懒加载的路由分派：搜索/文件深链要整年的数据，目录深链只要对应批次
-    if (state.query.q) await ensureFull();
+    // 懒加载的路由分派：搜索走服务端搜索接口（剪枝结果合并进索引）；
+    // 文件深链只要对应批次；目录深链只要对应批次。
+    if (!state.query.q && state.manifest && state.manifest.searchMerged) restoreSearch();
+    if (state.query.q) await ensureSearch(state.query.s, state.query.q);
     else if (state.query.f) {
       const fparts = seg(state.query.f);
       const fb = batchByName(fparts[0]);
