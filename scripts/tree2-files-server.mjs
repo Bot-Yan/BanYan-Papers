@@ -911,15 +911,23 @@ ${SHARE_PAGE_THEME}<style>${SHARE_PAGE_CSS}</style></head><body><main>
 <a class="down" href="/">${shareIcon('home')}返回资料库</a></div>${shareFooter}
 </main></body></html>`;
 
-/** key → {name, season}：从各届清单反查显示名（落地页标题/下载文件名用），缓存 30 秒。 */
+/** key → {name, season}：从各届清单反查显示名（落地页标题/下载文件名用）。
+ *  缓存按清单文件 mtime 指纹失效——发布覆盖清单后下一次调用立即可见，不再有 30 秒旧数据窗口。 */
 const keyMetaCache = new Map();
 async function keyMetaMap() {
+  const files = (await fsp.readdir(cfg.data).catch(() => [])).filter((x) => x.endsWith('.json'));
+  const parts = [];
+  for (const f of files) {
+    const st = await fsp.stat(path.join(cfg.data, f)).catch(() => null);
+    parts.push(`${f}:${st ? st.mtimeMs : 0}`);
+  }
+  const sig = parts.join('|');
   const hit = keyMetaCache.get('all');
-  if (hit && Date.now() - hit.at < 30000) return hit.map;
+  if (hit && hit.sig === sig) return hit.map;
   const map = new Map();
-  const files = await fsp.readdir(cfg.data).catch(() => []);
-  for (const f of files.filter((x) => x.endsWith('.json') && x !== 'seasons.json')) {
-    const year = f.slice(0, 4);
+  for (const f of files.filter((x) => x !== 'seasons.json')) {
+    // 非年份 id（如 2026高考.json）整名就是届别，不能用 slice(0,4) 截断——曾把高考合集的文件全部漏掉
+    const year = f.replace(/\.json$/, '');
     const m = await readManifestFile(year).catch(() => null);
     if (!m) continue;
     const walk = (n) => {
@@ -930,7 +938,7 @@ async function keyMetaMap() {
     };
     for (const b of m.batches || []) walk(b.tree);
   }
-  keyMetaCache.set('all', { map, at: Date.now() });
+  keyMetaCache.set('all', { map, sig });
   return map;
 }
 

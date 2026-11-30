@@ -603,6 +603,20 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     const full = await api(`seasons/${encodeURIComponent(id)}`);
     assert.equal(full.status, 200);
     assert.equal(full.body.year, id);
+    // keyMetaMap 反查：非年份清单里的文件要能被找到（落地页标题取清单名而不是哈希文件名）
+    const gk = 'ab/' + 'ab'.repeat(32) + '.pdf';
+    await mkdir(join(store, 'objects', 'ab'), { recursive: true });
+    await writeFile(join(store, 'objects', ...gk.split('/')), 'pdf');
+    await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', year: id, title: '2026 高考', totals: { batches: 1, files: 1, bytes: 3, online: 0 }, kinds: {}, stages: {}, batches: [
+      { name: '高考真题', tree: { n: '高考真题', t: 'd', c: [{ t: 'f', n: '高考真题.pdf', s: 3, k: gk, e: '.pdf' }] } },
+    ] }));
+    const created2 = await api('shortlink', { method: 'POST', body: { year: id, key: gk } });
+    assert.equal(created2.status, 200, JSON.stringify(created2.body));
+    // 打开 /s/{key} 落地页：标题应来自 keyMetaMap 反查到的清单名
+    const landing = await fetch(origin + '/s/' + gk, { signal: AbortSignal.timeout(5000) });
+    assert.equal(landing.status, 200);
+    const landingHtml = await landing.text();
+    assert.match(landingHtml, /高考真题\.pdf/, '非年份清单的 key 也要能反查到显示名');
   });
 
   await t.test('short link requires the pin and throttles guessing', async () => {
