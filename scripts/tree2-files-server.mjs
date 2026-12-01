@@ -475,13 +475,14 @@ const T2_PAPER_WORDS = ['原卷', '试卷', '试题', '真卷', '题库'];
 const T2_ANSWER_WORDS = ['答案', '解析', '详解', '评分细则', '细则', '评分参考', '评分说明', '参考答案', '参考译文', '阅卷', '答题'];
 const T2_HARD_JUNK = ['答题卡', '彩卡', '细目表', '切线', '单词', '必看', '词汇整理', '参考学校', '考试信息', '名单', '成绩', '组卷建议', '语料'];
 const T2_AUDIO_EXT = /\.(mp3|wav|m4a|aac|flac|ogg)$/i;
+const T2_DOC_EXT = /\.(pdf|doc|docx|wps|zip|rar|7z)$/i;
 const T2_STAGE_ORDER = 'ABCDEFGHZ';
 
 /** 批次根目录是否是省外卷（无字母前缀）。 */
 const t2IsProvincial = (name) => !T2_STAGE_ORDER.includes(String(name[0] || '').toUpperCase());
 
 /** 从文件名 + 祖先目录推断这一批里每个学科有没有试卷/答案。 */
-function t2BatchDet(tree, batchName) {
+function t2BatchDet(tree, batchName, extraSubjects = []) {
   const det = new Map();
   const files = [];
   const walk = (n, dirs, siblings) => {
@@ -493,8 +494,9 @@ function t2BatchDet(tree, batchName) {
     }
   };
   walk(tree || {}, [], []);
-  // 仅 Z 批次把批次名当学科上下文（Z【英语】是真实学科标记）
-  const batchSubjs = /^Z/.test(batchName) ? T2_SUBJECTS.filter((s) => batchName.includes(s)) : [];
+  // 仅 Z 批次把批次名当学科上下文（Z【英语】是真实学科标记）；
+  // extraSubjects 用于「子目录名本身就是学科」的结构（如 G2 省质检按「地理」「化学」分目录）。
+  const batchSubjs = [...extraSubjects, ...(/^Z/.test(batchName) ? T2_SUBJECTS.filter((s) => batchName.includes(s)) : [])];
   for (const file of files) {
     const base = file.name.replace(/\.[a-z0-9]+$/i, '');
     let subjects = T2_SUBJECTS.filter((s) => base.includes(s));
@@ -514,8 +516,12 @@ function t2BatchDet(tree, batchName) {
     const isListen = isAudio || base.includes('听力');
     const junk = T2_HARD_JUNK.some((w) => file.name.includes(w));
     if (junk) continue;
-    const isPaper = !isAudio && T2_PAPER_WORDS.some((w) => file.name.includes(w));
+    let isPaper = !isAudio && T2_PAPER_WORDS.some((w) => file.name.includes(w));
     const isAnswer = T2_ANSWER_WORDS.some((w) => file.name.includes(w));
+    // 排除法兜底：既不是答案也不是听力、又没被 HARD_JUNK 排除的文档，就是试卷正文。
+    // 很多卷子叫「语文安徽高三11月期中.pdf」，不含「试卷/试题」字样，
+    // 只靠关键词会把它漏判成「没有试卷」。
+    if (!isPaper && !isAnswer && !isListen && T2_DOC_EXT.test(file.name)) isPaper = true;
     if (!isPaper && !isAnswer && !isListen) continue;
     for (const subj of subjects) {
       const cell = det.get(subj) || { paper: false, answer: false, listen: false };
@@ -530,8 +536,8 @@ function t2BatchDet(tree, batchName) {
 }
 
 /** 这一批是否「全科齐」。 */
-function t2BatchDone(tree, batchName) {
-  const det = t2BatchDet(tree, batchName);
+function t2BatchDone(tree, batchName, extraSubjects = []) {
+  const det = t2BatchDet(tree, batchName, extraSubjects);
   const names = t2IsProvincial(batchName) ? ['语文', '数学', '英语'] : [...det.keys()];
   return names.length > 0 && names.every((n) => {
     const cell = det.get(n);
@@ -596,21 +602,51 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/matrix$/, async (req, res, [, yea
   if (!raw) throw new HttpError(404, '这一届的清单还没生成');
   const m = JSON.parse(raw);
   const subjects = T2_SUBJECTS;
+  // 一批里若用子目录分了好几场（如「浙江9场联考」「省质检10个地市卷」），
+  // 直接汇总会把几场压成一行、看不出哪场没齐。这种情况拆成子行：
+  // 父行仍给出整体结论，children 里逐场给明细。
+  const packCells = (det) => subjects.map((name) => {
+    const cell = det.get(name);
+    // 每科一个 [试卷, 答案, 听力] 三元组压成一个整数（bit0 试卷 bit1 答案 bit2 听力）
+    return (cell && cell.paper ? 1 : 0) | (cell && cell.answer ? 2 : 0) | (cell && cell.listen ? 4 : 0);
+  });
   const rows = (m.batches || []).map((b) => {
-    const det = t2BatchDet(b.tree, b.name);
-    // cells 与 subjects 同序：每科一个 [试卷, 答案, 听力] 三元组，用位压成一个整数
-    // （bit0=试卷 bit1=答案 bit2=听力），前端解包即可，体积最小。
-    const cells = subjects.map((name) => {
-      const cell = det.get(name);
-      return (cell && cell.paper ? 1 : 0) | (cell && cell.answer ? 2 : 0) | (cell && cell.listen ? 4 : 0);
-    });
-    return {
+    const tree = b.tree || {};
+    const det = t2BatchDet(tree, b.name);
+    const row = {
       name: b.name,
-      folderId: (b.tree || {}).folderId,
+      folderId: tree.folderId,
       provincial: t2IsProvincial(b.name),
-      done: t2BatchDone(b.tree, b.name),
-      cells,
+      done: t2BatchDone(tree, b.name),
+      cells: packCells(det),
     };
+    const subdirs = (tree.c || []).filter((c) => c.t === 'd');
+    // 至少两场才值得拆；单场批次的子目录只是分类，不拆
+    if (subdirs.length >= 2) {
+      row.children = subdirs.map((sub) => {
+        // 子场次自带学科上下文的可能性低，批次名不带进来，避免把父名里的学科灌进每一场
+        // 子目录名若直接是学科（「地理」「化学」），把它当学科上下文，
+        // 否则子目录里那些不含学科名的文件（「答案（福州）.pdf」）会归属不到学科。
+        const subCtx = T2_SUBJECTS.filter((name) => sub.n.includes(name));
+        const childDet = t2BatchDet(sub, sub.n, subCtx);
+        // 子场次是批次内部的一场比赛，不套「省外卷只看语数英」的规则
+        // （子目录叫「地理」时首字不是字母，会被误判成省外卷而永远不齐）。
+        // 判据统一用「本场涉及的学科都要试卷+答案配对」。
+        const childDone = childDet.size > 0
+          && [...childDet.keys()].every((name) => {
+            const cell = childDet.get(name);
+            return Boolean(cell && cell.paper && cell.answer);
+          });
+        return {
+          name: sub.n,
+          folderId: sub.folderId,
+          provincial: false,
+          done: childDone,
+          cells: packCells(childDet),
+        };
+      });
+    }
+    return row;
   });
   json(res, 200, { schema: m.schema, year: m.year, subjects, rows }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
