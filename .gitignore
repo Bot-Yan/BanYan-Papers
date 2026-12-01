@@ -16,3 +16,8 @@ Thumbs.db
 
 # 临时预览产物
 .tmp-preview/
+
+# 接力卡：只在本机用于跨会话交接，含服务器路径/口令提示/内部待办，
+# 不进版本控制（同理 .claude / .handoff 等 agent 本地状态）
+HANDOFF.md
+.handoff/
