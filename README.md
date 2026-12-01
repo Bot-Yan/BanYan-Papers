@@ -166,10 +166,9 @@ storage/tree2/
 | DELETE | `/api/tree2/shortlink/<短码>` | 吊销短链 |
 | GET | `/s/<存储键>` | 分享落地页（确定性链接）；音频已注册黑胶页则 302 到 `/music/share/<id>` |
 | GET | `/s/<短码>` | 短链落地页，不带 `pin` 出提取码页 |
-| GET | `/s/<旧id>` | 历史随机短链（只读兼容，不再新增） |
 | GET | `/d/id/<分组>/<folderId>` | 目录分享（稳定 ID，改名不失效） |
 | GET | `/d/<分组>/<路径>` | 目录分享（按路径） |
-| GET | `/api/tree2/zip/<group>/<路径>` | 打包下载 |
+| GET | `/api/tree2/zip/<分组>/<路径>` | 打包下载 |
 
 ### 音频与 Navidrome
 
@@ -238,7 +237,7 @@ DELETE /webdav/<分组>/<集合>         下架整个集合（清单移除 + 引
 - **限流**：同一「短码 + 客户端」10 分钟内错 5 次锁定 10 分钟，回 429 带 `Retry-After`，防止四位数枚举
 - 默认 30 天有效；同一存储键复用未过期的短码，不会每点一次就发一条新链接
 
-注册表在 `TREE2_SHARES_DIR/shortlinks.json`，与历史随机短链的 `shares.json` 分开。
+注册表在 `TREE2_SHARES_DIR/shortlinks.json`。
 
 ---
 

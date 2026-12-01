@@ -23,7 +23,7 @@
  *   GET    /api/tree2/health                            自检
  *   GET    /s/<存储键>                                  分享落地页（确定性链接：同一文件同一地址）；
  *                                                       音频已注册黑胶页 → 302 到 /music/share/<id>
- *   GET    /s/<旧id>                                    历史随机短链（只读兼容，不再新增）
+ *   GET    /s/<短码>?pin=<四位码>                        短链分享（带提取码；错码限流）
  *
  * 鉴权
  *   设置了 TREE2_TOKEN 后，写操作必须带 `Authorization: Bearer <token>` 或 `X-Tree2-Token`；
@@ -174,14 +174,13 @@ const AUDIO_EXT = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac']);
 const ND_CFG_FILE = path.join(HERE, '..', 'data', 'navidrome.json');
 const ND_MAP_FILE = path.join(HERE, '..', 'data', 'audio-map.json');
 const ND_SHARE_FILE = path.join(HERE, '..', 'data', 'share-map.json');
-// 分享注册表：shares.json 由本服务写；share-nd-map.json 由 navidrome 同步脚本写（两边不写同一个文件）
+// 分享数据目录：短链注册表与 Navidrome 映射都放这里
 const SHARES_DIR = process.env.TREE2_SHARES_DIR || path.join(HERE, '..', 'data');
-const SHARES_FILE = path.join(SHARES_DIR, 'shares.json');
-// 短链分享：/s/<短码>?pin=<四位码>，注册表独立于历史随机短链
+// 短链分享：/s/<短码>?pin=<四位码>
 const SHORTLINKS_FILE = path.join(SHARES_DIR, 'shortlinks.json');
 const shortLinks = createShortLinkStore({ sharesFile: SHORTLINKS_FILE, log: (m) => console.log(m) });
 const SHARE_ND_FILE = path.join(SHARES_DIR, 'share-nd-map.json');
-let ndCache = { cfgMtime: 0, mapMtime: 0, sharesMtime: 0, regMtime: 0, shareNdMtime: 0, cfg: null, map: null, shares: null, reg: null, shareNd: null };
+let ndCache = { cfgMtime: 0, mapMtime: 0, sharesMtime: 0, shareNdMtime: 0, cfg: null, map: null, shares: null, shareNd: null };
 
 async function readJsonCached(file, key, mtimeKey) {
   try {
@@ -254,37 +253,6 @@ async function proxyAudioStream(req, res, upstreamUrl) {
     res.off('close', disconnect);
     upstreamCtl.abort();
   }
-}
-
-// ------------------------------------------------------------- 旧版分享注册表（只读兼容）
-// 历史上的随机短链 /s/<10位id> 登记在 shares.json。新链接一律用确定性的 /s/<存储键>，
-// 不再有建/删接口；这份注册表只读，访问计数仍然生效。
-let shareWriteChain = Promise.resolve();
-
-async function loadShares() {
-  const list = await readJsonCached(SHARES_FILE, 'reg', 'regMtime');
-  return Array.isArray(list) ? list : [];
-}
-
-async function saveShares(list) {
-  await fsp.mkdir(SHARES_DIR, { recursive: true });
-  const tmp = `${SHARES_FILE}.${process.pid}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(list, null, 2));
-  await fsp.rename(tmp, SHARES_FILE);
-  ndCache.regMtime = 0; // 下次 loadShares 重新读盘
-}
-
-/** 排队执行一次注册表读-改-写；fn 拿到当前列表，必须返回新列表。 */
-function mutateShares(fn) {
-  const run = shareWriteChain.then(async () => {
-    const list = await loadShares();
-    const next = await fn(list);
-    if (!Array.isArray(next)) throw new Error('mutateShares 回调必须返回数组');
-    await saveShares(next);
-    return next;
-  });
-  shareWriteChain = run.catch(() => {});
-  return run;
 }
 
 const router = [];
@@ -1407,38 +1375,6 @@ route('GET', /^\/s\/([0-9a-f]{2}\/[0-9a-f]{64}(?:\.[a-z0-9]{1,8})?)$/, async (re
   });
 });
 
-// 旧版随机短链（历史链接兼容，只读；新链接一律用 /s/<存储键>）
-route('GET', /^\/s\/([A-Za-z0-9]{4,64})$/, async (req, res, [, id]) => {
-  const entry = (await loadShares()).find((s) => s.id === id);
-  if (!entry) {
-    res.writeHead(404, { ...cors(req), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    return res.end(SHARE_404_HTML);
-  }
-  mutateShares(async (list) => list.map((s) => (s.id === entry.id ? { ...s, visits: (s.visits || 0) + 1 } : s))).catch(() => {});
-  if (!cfg.privateRead && AUDIO_EXT.has(path.extname(entry.key || '')) && entry.key === vinylKey(path.basename(entry.key))) {
-    const group = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(entry.group) ? entry.group : (await latestManifestGroup()) || '2026';
-    return redirectVinyl(req, res, group, safeKey(entry.key));
-  }
-  // 音频：优先使用注册表里的黑胶页映射，否则走落地页。
-  const nd = (await readJsonCached(SHARE_ND_FILE, 'shareNd', 'shareNdMtime')) || {};
-  const info = nd[entry.id];
-  const isAudio = AUDIO_EXT.has(entry.ext);
-  if (isAudio && info && info.ndShareId) {
-    const ndCfg = await readJsonCached(ND_CFG_FILE, 'cfg', 'cfgMtime');
-    res.writeHead(302, { ...cors(req), Location: musicShareUrl(ndCfg, info.ndShareId, entry.key), 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-  return sendShareLanding(req, res, {
-    key: entry.key,
-    name: entry.name,
-    ext: entry.ext,
-    size: entry.size,
-    group: entry.group,
-    dateLabel: String(entry.createdAt || '').slice(0, 10),
-    visitsLabel: ` · 已被查看 ${Number(entry.visits) + 1} 次`,
-  });
-});
-
 // 新分享使用稳定目录 ID。历史路径仍可打开原目录。
 const countNodeFiles = countTreeFiles;
 const sumNodeBytes = sumTreeBytes;
@@ -1783,7 +1719,7 @@ async function collectGarbage(keys) {
     for (const f of (await fsp.readdir(cfg.data)).filter((f) => f.endsWith('.json') && f !== 'groups.json')) {
       refChunks.push(await fsp.readFile(path.join(cfg.data, f), 'utf8'));
     }
-    for (const f of [ND_MAP_FILE, ND_SHARE_FILE, SHARES_FILE]) {
+    for (const f of [ND_MAP_FILE, ND_SHARE_FILE]) {
       refChunks.push(await fsp.readFile(f, 'utf8').catch(error => {
         if (error.code !== 'ENOENT') throw error;
         return '';
