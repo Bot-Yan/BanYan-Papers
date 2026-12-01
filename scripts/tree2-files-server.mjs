@@ -621,9 +621,25 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/matrix$/, async (req, res, [, yea
       cells: packCells(det),
     };
     const subdirs = (tree.c || []).filter((c) => c.t === 'd');
-    // 至少两场才值得拆；单场批次的子目录只是分类，不拆
-    if (subdirs.length >= 2) {
-      row.children = subdirs.map((sub) => {
+    const rootFiles = (tree.c || []).filter((c) => c.t === 'f');
+    // 「子目录」的含义有两种，只有第二种才拆成子行：
+    //   ① 周考/月考借用别人的卷子（「数学（重庆八中模拟二）」「物理（厦门质检）」）——
+    //      主体资料仍在本批根目录，子目录只是补充，拆开反而把同一场周考切碎。
+    //   ② 整批按场次/地区分包（根目录没有文件，内容全在子目录里，如省质检按地市分区）——
+    //      这才是真正的多场次，需要逐场看齐没齐。
+    // 另外子目录名整名就是学科（「地理」「化学」）时只是学科分类，同样不拆。
+    const isSubjectDir = (name) => {
+      const m = /^(.*?)[（(]([^）)]*)[）)]\s*$/.exec(name);
+      const core = (m ? m[1] : name).trim();
+      if (!T2_SUBJECTS.some((subj) => core === subj)) return false;
+      const T2_SCENE_HINT = /(\d{4}|届|考试|检测|联考|模拟|一模|二模|质检|期中|期末|月考|周考|调研)/;
+      return !(m && T2_SCENE_HINT.test(m[2]));
+    };
+    const sceneDirs = rootFiles.length === 0
+      ? subdirs.filter((sub) => !isSubjectDir(sub.n))
+      : [];
+    if (sceneDirs.length >= 2) {
+      row.children = sceneDirs.map((sub) => {
         // 子场次自带学科上下文的可能性低，批次名不带进来，避免把父名里的学科灌进每一场
         // 子目录名若直接是学科（「地理」「化学」），把它当学科上下文，
         // 否则子目录里那些不含学科名的文件（「答案（福州）.pdf」）会归属不到学科。
