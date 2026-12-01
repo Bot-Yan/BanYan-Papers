@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const preview = join(root, 'storage', 'local-preview');
 const data = join(preview, 'manifests');
 const store = join(preview, 'store');
-const index = join(data, 'seasons.json');
+const index = join(data, 'groups.json');
 const token = 'tree2-local-preview';
 
 function writeOnce(file, value) {
@@ -21,8 +21,8 @@ async function seedPreview() {
   if (await stat(index, { throwIfNoEntry: false })) return;
 
   const date = new Date().toISOString();
-  const year = date.slice(0, 4);
-  const batch = 'A1 本地示例批次';
+  const group = date.slice(0, 4);
+  const batch = 'A1 本地示例集合';
   const name = '预览示例.txt';
   const bytes = Buffer.from('这是一份本地预览文件。可以打开它测试文字预览，也可以在管理员页试传其他文件。\n');
   const hash = createHash('sha256').update(bytes).digest('hex');
@@ -32,11 +32,11 @@ async function seedPreview() {
   await mkdir(data, { recursive: true });
   await mkdir(join(store, 'objects', hash.slice(0, 2)), { recursive: true });
   await writeOnce(object, bytes);
-  await writeOnce(join(data, `${year}.json`), JSON.stringify({
+  await writeOnce(join(data, `${group}.json`), JSON.stringify({
     schema: 'tree2/1',
-    season: year,
-    year,
-    title: `${year} 届 本地示例`,
+    group: group,
+    group,
+    title: `${group} 本地示例`,
     generatedAt: date,
     source: 'local-preview',
     kinds: { text: 1 },
@@ -55,7 +55,7 @@ async function seedPreview() {
   }));
   await writeOnce(index, JSON.stringify({
     schema: 'tree2/1',
-    seasons: [{ id: year, title: `${year} 届`, subtitle: '本地示例', batches: 1, files: 1, bytes: bytes.length, updatedAt: date, manifest: `${year}.json` }],
+    groups: [{ id: group, title: `${group}`, subtitle: '本地示例', batches: 1, files: 1, bytes: bytes.length, updatedAt: date, manifest: `${group}.json` }],
   }));
 }
 

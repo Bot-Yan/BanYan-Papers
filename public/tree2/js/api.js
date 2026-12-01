@@ -122,52 +122,52 @@ async function request(path, { method = 'GET', body, signal, timeout = 15000 } =
 
 // ---------------------------------------------------------------- 清单
 
-const seasonCache = new Map();
-const seasonIndexCache = new Map();
-const batchCache = new Map(); // `${year}/${folderId}` -> { etag, data }
+const groupCache = new Map();
+const groupIndexCache = new Map();
+const batchCache = new Map(); // `${group}/${folderId}` -> { etag, data }
 
-export async function listSeasons() {
-  const data = await request('/api/tree2/seasons');
-  return data.seasons || [];
+export async function listGroups() {
+  const data = await request('/api/tree2/groups');
+  return data.groups || [];
 }
 
-export async function loadSeason(id) {
-  if (seasonCache.has(id)) return seasonCache.get(id);
-  // 失败的结果不能留在缓存里：否则网络抖一次，之后切届别/收藏夹的重试
+export async function loadGroup(id) {
+  if (groupCache.has(id)) return groupCache.get(id);
+  // 失败的结果不能留在缓存里：否则网络抖一次，之后切分组/收藏夹的重试
   // 全部立刻复用同一个 rejection，直到刷新页面。失败时移除，下次重新请求。
-  const p = request(`/api/tree2/seasons/${encodeURIComponent(id)}`).catch((e) => {
-    seasonCache.delete(id);
+  const p = request(`/api/tree2/groups/${encodeURIComponent(id)}`).catch((e) => {
+    groupCache.delete(id);
     throw e;
   });
-  seasonCache.set(id, p);
+  groupCache.set(id, p);
   return p;
 }
 
 /** 清掉缓存（上传完成后目录树计数会变）。 */
 export function invalidate(id) {
-  seasonCache.delete(id);
+  groupCache.delete(id);
 }
 
-/** 轻量届别索引：批次名单 + 计数 + 最近新增，不含整棵目录树（主页首屏用，几 KB）。 */
-export async function loadSeasonIndex(id) {
-  if (seasonIndexCache.has(id)) return seasonIndexCache.get(id);
-  const p = request(`/api/tree2/seasons/${encodeURIComponent(id)}/index`).catch((e) => {
-    seasonIndexCache.delete(id);
+/** 轻量分组索引：集合名单 + 计数 + 最近新增，不含整棵目录树（主页首屏用，几 KB）。 */
+export async function loadGroupIndex(id) {
+  if (groupIndexCache.has(id)) return groupIndexCache.get(id);
+  const p = request(`/api/tree2/groups/${encodeURIComponent(id)}/index`).catch((e) => {
+    groupIndexCache.delete(id);
     throw e;
   });
-  seasonIndexCache.set(id, p);
+  groupIndexCache.set(id, p);
   return p;
 }
 
-/** 单个批次的子树：左树展开 / 目录页用。带 ETag，没变就是 304（流量不走 body）。 */
-export async function loadBatch(year, folderId) {
-  const cacheKey = `${encodeURIComponent(year)}/${encodeURIComponent(folderId)}`;
+/** 单个集合的子树：左树展开 / 目录页用。带 ETag，没变就是 304（流量不走 body）。 */
+export async function loadBatch(group, folderId) {
+  const cacheKey = `${encodeURIComponent(group)}/${encodeURIComponent(folderId)}`;
   const hit = batchCache.get(cacheKey);
   const headers = {};
   if (hit && hit.etag) headers['If-None-Match'] = hit.etag;
   let res;
   try {
-    res = await fetch(`${apiBase()}/api/tree2/seasons/${encodeURIComponent(year)}/batches/${encodeURIComponent(folderId)}`, {
+    res = await fetch(`${apiBase()}/api/tree2/groups/${encodeURIComponent(group)}/batches/${encodeURIComponent(folderId)}`, {
       headers,
       cache: 'no-cache',
       signal: AbortSignal.timeout(15000),
@@ -183,9 +183,9 @@ export async function loadBatch(year, folderId) {
   return data;
 }
 
-/** 服务端搜索：按文件名/路径拼音链匹配，返回剪枝后的批次子树（前端合并渲染）。 */
-export async function searchYear(year, q) {
-  return request(`/api/tree2/search/${encodeURIComponent(year)}?q=${encodeURIComponent(q)}`);
+/** 服务端搜索：按文件名/路径拼音链匹配，返回剪枝后的集合子树（前端合并渲染）。 */
+export async function searchGroup(group, q) {
+  return request(`/api/tree2/search/${encodeURIComponent(group)}?q=${encodeURIComponent(q)}`);
 }
 
 /** 收藏反查：把本浏览器收藏的内容 key 批量换成文件元数据（服务端扫清单，响应只有命中条目）。 */
@@ -194,8 +194,8 @@ export async function resolveFavorites(keys) {
 }
 
 /** 存储状态：这个赛季有哪些文件已经有真实字节（可在线预览/下载）。 */
-export async function storageState(season) {
-  const data = await request(`/api/tree2/storage/${encodeURIComponent(season)}`).catch(() => null);
+export async function storageState(group) {
+  const data = await request(`/api/tree2/storage/${encodeURIComponent(group)}`).catch(() => null);
   const keys = new Set((data && data.keys) || []);
   return {
     keys,
@@ -207,9 +207,9 @@ export async function storageState(season) {
 }
 
 /** 文件地址：有字节时走 files 接口，返回一个可直接放进 <img>/<audio> 的 URL。 */
-export function fileUrl(season, file, { download = false } = {}) {
+export function fileUrl(group, file, { download = false } = {}) {
   const qs = `k=${encodeURIComponent(file.k)}&n=${encodeURIComponent(file.n)}${download ? '&download=1' : ''}`;
-  return `${apiBase()}/api/tree2/files/${encodeURIComponent(season)}?${qs}`;
+  return `${apiBase()}/api/tree2/files/${encodeURIComponent(group)}?${qs}`;
 }
 
 /**

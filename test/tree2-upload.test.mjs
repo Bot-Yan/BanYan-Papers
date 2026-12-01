@@ -89,7 +89,7 @@ test('catalogue writes, webdav and short links', async t => {
   const blockedStream = fixture('fixture for failed merge stream');
   const tokensFile = join(shares, 'customer-tokens.json');
   const legacy = { id: 'f'.repeat(12), token: 'a'.repeat(32), batches: ['Unique', 'Shared'], uses: 2, maxUses: 3, expiresAt: Date.now() + 3600000 };
-  const scopedLegacy = { id: 'e'.repeat(12), token: 'b'.repeat(32), batchYear: [{ name: 'Shared', year: '2027' }], uses: 0, maxUses: 1 };
+  const scopedLegacy = { id: 'e'.repeat(12), token: 'b'.repeat(32), batchGroup: [{ name: 'Shared', group: '2027' }], uses: 0, maxUses: 1 };
   let child;
   async function stop() {
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -131,9 +131,9 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     writeFile(join(data, '2026.json'), JSON.stringify({ batches: [batch('Unique'), batch('Shared')] })),
     writeFile(join(data, '2027.json'), JSON.stringify({ batches: [batch('Shared')] })),
     writeFile(join(data, '2029.json'), JSON.stringify({ batches: [{
-      ...batch('原批次'),
-      tree: { ...batch('原批次').tree, c: [batch('原目录').tree, batch('目标').tree] },
-    }, batch('Guest 目标批次')] })),
+      ...batch('原集合'),
+      tree: { ...batch('原集合').tree, c: [batch('原目录').tree, batch('目标').tree] },
+    }, batch('Guest 目标集合')] })),
     writeFile(tokensFile, JSON.stringify([legacy, scopedLegacy])),
   ]);
   let origin;
@@ -157,7 +157,7 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     }
   }
   await start({ TREE2_ICP: '闽ICP备00000000号-1' });
-  const readManifest = async year => JSON.parse(await readFile(join(data, year + '.json'), 'utf8'));
+  const readManifest = async group => JSON.parse(await readFile(join(data, group + '.json'), 'utf8'));
   async function api(path, { token = adminToken, method = 'GET', body, headers = {} } = {}) {
     const response = await fetch(origin + '/api/tree2/' + path, {
       method, headers: { 'X-Tree2-Token': token, ...headers },
@@ -167,8 +167,8 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     return { status: response.status, headers: response.headers, body: await response.json() };
   }
   const create = (batches, maxUses) => api('ctoken', { method: 'POST', body: { batches, maxUses } });
-  const part = (file, { year = '2026', token, index = 0 } = {}) => api(`files/${year}/part?k=${encodeURIComponent(file.key)}&i=${index}&n=1&uploadId=${file.uploadId}`, { method: 'PUT', token, body: file.bytes });
-  const commit = (file, { year = '2026', token, name = 'x.txt', folder = 'Shared', parts = 1 } = {}) => api(`files/${year}/commit`, {
+  const part = (file, { group = '2026', token, index = 0 } = {}) => api(`files/${group}/part?k=${encodeURIComponent(file.key)}&i=${index}&n=1&uploadId=${file.uploadId}`, { method: 'PUT', token, body: file.bytes });
+  const commit = (file, { group = '2026', token, name = 'x.txt', folder = 'Shared', parts = 1 } = {}) => api(`files/${group}/commit`, {
     method: 'POST', token, body: { name, folder, parts, key: file.key, sha256: file.sha256, uploadId: file.uploadId, size: 99999 },
   });
 
@@ -227,19 +227,19 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
   });
 
   await t.test('directory preview blocks conflicts and rejects stale confirmations', async () => {
-    const year = '2028';
+    const group = '2028';
     const entry = name => ({ t: 'f', n: name, k: file.key, s: file.bytes.length });
     const folder = (n, c) => ({ t: 'd', n, c });
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
       { name: '整理', tree: folder('整理', [
         entry('Keep.txt'),
         folder('外层', [folder('内层', [entry('A.txt')])]),
         folder('卷子', [entry('B.txt'), folder('科目', [entry('C.txt')])]),
         folder('冲突目录', [entry('KEEP.txt')]),
       ]) },
-      batch('另一个批次'),
+      batch('另一个集合'),
     ] }));
-    const arrange = (body, token) => api('arrange', { method: 'POST', token, body: { year, ...body } });
+    const arrange = (body, token) => api('arrange', { method: 'POST', token, body: { group, ...body } });
     const previewAndApply = async (operation, counters = {}) => {
       const preview = await arrange(operation);
       assert.equal(preview.status, 200);
@@ -249,11 +249,11 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
       assert.equal(result.body.ok, true);
     };
     const conflict = { action: 'dissolve', source: ['整理', '冲突目录'] };
-    const before = await readManifest(year);
+    const before = await readManifest(group);
     const preview = await arrange(conflict);
     assert.deepEqual(preview.body.conflicts, ['KEEP.txt']);
     assert.equal((await arrange({ ...conflict, revision: preview.body.revision })).status, 409);
-    assert.deepEqual(await readManifest(year), before);
+    assert.deepEqual(await readManifest(group), before);
     const move = { action: 'move', kind: 'd', source: ['整理', '外层'], destination: ['整理', '卷子'] };
     assert.equal((await arrange({ ...move, destination: ['整理', '外层', '内层'] })).status, 400);
     assert.equal((await arrange(move, 'guest')).status, 401);
@@ -263,7 +263,7 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     await previewAndApply({ action: 'dissolve', source: ['整理', '外层'] }, { movedEntries: 1, movedFiles: 1, foldersRemoved: 1 });
     await previewAndApply({ ...move, source: ['整理', '内层'], destination: ['整理', '归档'] }, { movedFiles: 1 });
     await previewAndApply({ action: 'flatten', source: ['整理', '卷子'] }, { movedFiles: 1, foldersRemoved: 1 });
-    const manifest = await readManifest(year);
+    const manifest = await readManifest(group);
     const root = manifest.batches[0].tree.c;
     assert.deepEqual(root.find(row => row.n === '卷子').c.map(row => row.n), ['B.txt', 'C.txt']);
     assert.equal(root.find(row => row.n === '归档').c[0].c[0].k, file.key);
@@ -274,60 +274,60 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
   });
 
   await t.test('directory move can cross batches and keeps batch stats and folder identity', async () => {
-    const year = '2031';
+    const group = '2031';
     const entry = name => ({ t: 'f', n: name, k: file.key, s: file.bytes.length });
     const folder = (n, c) => ({ t: 'd', n, c });
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '源批次', tree: folder('源批次', [
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '源集合', tree: folder('源集合', [
         entry('根文件.txt'),
         folder('搬家目录', [entry('D.txt'), folder('深层', [entry('E.txt')])]),
         folder('留下', [entry('F.txt')]),
       ]) },
-      { name: '目标批次', tree: folder('目标批次', [entry('G.txt')]) },
-      batch('空批次'),
+      { name: '目标集合', tree: folder('目标集合', [entry('G.txt')]) },
+      batch('空集合'),
     ] }));
     const arrange = async operation => {
-      const preview = await api('arrange', { method: 'POST', body: { year, ...operation } });
+      const preview = await api('arrange', { method: 'POST', body: { group, ...operation } });
       assert.equal(preview.status, 200, `preview ${JSON.stringify(operation)} => ${preview.status} ${JSON.stringify(preview.body)}`);
       return preview.body;
     };
-    // 文件夹跨批次移动：预览标注 crossBatch，搬走 2 个文件
-    const folderMove = await arrange({ action: 'move', kind: 'd', source: ['源批次', '搬家目录'], destination: ['目标批次'] });
+    // 文件夹跨集合移动：预览标注 crossBatch，搬走 2 个文件
+    const folderMove = await arrange({ action: 'move', kind: 'd', source: ['源集合', '搬家目录'], destination: ['目标集合'] });
     assert.equal(folderMove.crossBatch, true);
     assert.equal(folderMove.movedEntries, 1);
     assert.equal(folderMove.movedFiles, 2);
     assert.equal(folderMove.conflictCount, 0);
-    assert.equal((await api('arrange', { method: 'POST', body: { year, ...{ action: 'move', kind: 'd', source: ['源批次', '搬家目录'], destination: ['目标批次'] }, revision: folderMove.revision } })).status, 200);
-    // 单个文件跨批次移动
-    const fileMove = await arrange({ action: 'move', kind: 'f', source: ['源批次', '根文件.txt'], destination: ['目标批次', '收件夹'] });
+    assert.equal((await api('arrange', { method: 'POST', body: { group, ...{ action: 'move', kind: 'd', source: ['源集合', '搬家目录'], destination: ['目标集合'] }, revision: folderMove.revision } })).status, 200);
+    // 单个文件跨集合移动
+    const fileMove = await arrange({ action: 'move', kind: 'f', source: ['源集合', '根文件.txt'], destination: ['目标集合', '收件夹'] });
     assert.equal(fileMove.crossBatch, true);
     assert.equal(fileMove.movedFiles, 1);
-    const apply = await api('arrange', { method: 'POST', body: { year, ...{ action: 'move', kind: 'f', source: ['源批次', '根文件.txt'], destination: ['目标批次', '收件夹'] }, revision: fileMove.revision } });
+    const apply = await api('arrange', { method: 'POST', body: { group, ...{ action: 'move', kind: 'f', source: ['源集合', '根文件.txt'], destination: ['目标集合', '收件夹'] }, revision: fileMove.revision } });
     assert.equal(apply.status, 200);
-    const manifest = await readManifest(year);
-    const source = manifest.batches.find(b => b.name === '源批次');
-    const target = manifest.batches.find(b => b.name === '目标批次');
+    const manifest = await readManifest(group);
+    const source = manifest.batches.find(b => b.name === '源集合');
+    const target = manifest.batches.find(b => b.name === '目标集合');
     const inbox = target.tree.c.find(row => row.n === '收件夹');
     assert.deepEqual(inbox.c.map(row => row.n), ['根文件.txt']);
     assert.deepEqual(target.tree.c.find(row => row.n === '搬家目录').c.map(row => row.n), ['D.txt', '深层']);
     assert.equal(source.tree.c.some(row => row.n === '搬家目录'), false);
-    // 批次统计随内容走（服务端 recalcManifestStats 兜底后的结果）
+    // 集合统计随内容走（服务端 recalcManifestStats 兜底后的结果）
     assert.equal(source.files, 1);
     assert.equal(source.bytes, file.bytes.length);
     assert.equal(target.files, 4);
     assert.equal(target.bytes, 4 * file.bytes.length);
     assert.equal(manifest.totals.files, 5);
     assert.equal(manifest.totals.bytes, 5 * file.bytes.length);
-    // 移走后原路径 404，/id/ 稳定链接 302 到新批次路径；旧批次内路径不复用
+    // 移走后原路径 404，/id/ 稳定链接 302 到新集合路径；旧集合内路径不复用
     const moved = target.tree.c.find(row => row.n === '搬家目录');
-    assert.match(await (await fetch(origin + `/d/id/${year}/${moved.folderId}`, { redirect: 'manual' })).text(), /目标批次/);
-    // 不存在的目标批次拒绝，不会无中生有
-    const missing = await api('arrange', { method: 'POST', body: { year, action: 'move', kind: 'f', source: ['源批次', '留下', 'F.txt'], destination: ['不存在批次'] } });
+    assert.match(await (await fetch(origin + `/d/id/${group}/${moved.folderId}`, { redirect: 'manual' })).text(), /目标集合/);
+    // 不存在的目标集合拒绝，不会无中生有
+    const missing = await api('arrange', { method: 'POST', body: { group, action: 'move', kind: 'f', source: ['源集合', '留下', 'F.txt'], destination: ['不存在集合'] } });
     assert.equal(missing.status, 404);
   });
 
   await t.test('webdav gateway browses, uploads and recycles objects', async () => {
-    const year = '2033';
+    const group = '2033';
     const dav = (method, pathname, { body, headers = {}, token = adminToken, auth } = {}) => fetch(origin + pathname, {
       method,
       headers: {
@@ -339,10 +339,10 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
       body,
       signal: AbortSignal.timeout(5000),
     });
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: 'DAV 批次', tree: { n: 'DAV 批次', t: 'd', c: [] } },
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: 'DAV 集合', tree: { n: 'DAV 集合', t: 'd', c: [] } },
     ] }));
-    const batch = encodeURIComponent('DAV 批次');
+    const batch = encodeURIComponent('DAV 集合');
     // 匿名 OPTIONS 必须放行并声明 DAV 能力（Windows 映射网络驱动器靠它探测）
     const options = await dav('OPTIONS', '/webdav/', { auth: null });
     assert.equal(options.status, 200);
@@ -351,66 +351,66 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     // 无口令 / 错口令一律 401
     assert.equal((await dav('PROPFIND', '/webdav/', { auth: null })).status, 401);
     assert.equal((await dav('PROPFIND', '/webdav/', { token: 'wrong' })).status, 401);
-    // PROPFIND 列出届别与批次
+    // PROPFIND 列出分组与集合
     const root = await dav('PROPFIND', '/webdav/', { headers: { Depth: '1' } });
     assert.equal(root.status, 207);
     const rootXml = await root.text();
     assert.match(rootXml, /资料库/);
-    assert.match(rootXml, new RegExp(`${year}届`));
+    assert.match(rootXml, new RegExp(String(group)));
     // 目录列表
-    const list = await dav('PROPFIND', `/webdav/${year}/`, { headers: { Depth: '1' } });
+    const list = await dav('PROPFIND', `/webdav/${group}/`, { headers: { Depth: '1' } });
     assert.equal(list.status, 207);
-    assert.match(await list.text(), /DAV 批次/);
+    assert.match(await list.text(), /DAV 集合/);
     // MKCOL → PUT → GET
-    assert.equal((await dav('MKCOL', `/webdav/${year}/${batch}/新目录`)).status, 201);
-    assert.equal((await dav('MKCOL', `/webdav/${year}/${batch}/新目录`)).status, 405);
-    const put = await dav('PUT', `/webdav/${year}/${batch}/新目录/a.txt`, { body: 'webdav payload' });
+    assert.equal((await dav('MKCOL', `/webdav/${group}/${batch}/新目录`)).status, 201);
+    assert.equal((await dav('MKCOL', `/webdav/${group}/${batch}/新目录`)).status, 405);
+    const put = await dav('PUT', `/webdav/${group}/${batch}/新目录/a.txt`, { body: 'webdav payload' });
     assert.equal(put.status, 201);
-    const got = await dav('GET', `/webdav/${year}/${batch}/新目录/a.txt`);
+    const got = await dav('GET', `/webdav/${group}/${batch}/新目录/a.txt`);
     assert.equal(got.status, 200);
     assert.equal(await got.text(), 'webdav payload');
     // Range 请求
-    const ranged = await dav('GET', `/webdav/${year}/${batch}/新目录/a.txt`, { headers: { Range: 'bytes=0-5' } });
+    const ranged = await dav('GET', `/webdav/${group}/${batch}/新目录/a.txt`, { headers: { Range: 'bytes=0-5' } });
     assert.equal(ranged.status, 206);
     assert.equal(await ranged.text(), 'webdav');
     // 同名覆盖返回 204
-    assert.equal((await dav('PUT', `/webdav/${year}/${batch}/新目录/a.txt`, { body: 'webdav payload 2' })).status, 204);
-    const manifest = await readManifest(year);
+    assert.equal((await dav('PUT', `/webdav/${group}/${batch}/新目录/a.txt`, { body: 'webdav payload 2' })).status, 204);
+    const manifest = await readManifest(group);
     const node = manifest.batches[0].tree.c.find(r => r.n === '新目录').c.find(r => r.n === 'a.txt');
     assert.equal(node.s, 'webdav payload 2'.length);
     // 对象确实落到对象库
     assert.equal((await stat(join(store, 'objects', node.k))).size, node.s);
     // DELETE 后对象被回收
-    assert.equal((await dav('DELETE', `/webdav/${year}/${batch}/新目录/a.txt`)).status, 204);
+    assert.equal((await dav('DELETE', `/webdav/${group}/${batch}/新目录/a.txt`)).status, 204);
     await assert.rejects(stat(join(store, 'objects', node.k)), { code: 'ENOENT' });
-    assert.equal((await readManifest(year)).batches[0].tree.c.find(r => r.n === '新目录').c.length, 0);
-    // 批次级操作：新建 → 改名 → 删除，都不再需要 Console
-    const created = await dav('MKCOL', `/webdav/${year}/B9 新批次`);
+    assert.equal((await readManifest(group)).batches[0].tree.c.find(r => r.n === '新目录').c.length, 0);
+    // 集合级操作：新建 → 改名 → 删除，都不再需要 Console
+    const created = await dav('MKCOL', `/webdav/${group}/B9 新集合`);
     assert.equal(created.status, 201);
-    assert.equal((await dav('MKCOL', `/webdav/${year}/B9 新批次`)).status, 405);
-    const newBatchRec = (await readManifest(year)).batches.find(b => b.name === 'B9 新批次');
+    assert.equal((await dav('MKCOL', `/webdav/${group}/B9 新集合`)).status, 405);
+    const newBatchRec = (await readManifest(group)).batches.find(b => b.name === 'B9 新集合');
     assert.equal(newBatchRec.stage, 'B');
-    const renamed = await dav('MOVE', `/webdav/${year}/${encodeURIComponent('B9 新批次')}`, {
-      headers: { Destination: `${origin}/webdav/${year}/${encodeURIComponent('C9 改名批次')}` },
+    const renamed = await dav('MOVE', `/webdav/${group}/${encodeURIComponent('B9 新集合')}`, {
+      headers: { Destination: `${origin}/webdav/${group}/${encodeURIComponent('C9 改名集合')}` },
     });
     assert.equal(renamed.status, 201, `rename => ${renamed.status} ${await renamed.text()}`);
-    const afterRename = (await readManifest(year)).batches.find(b => b.name === 'C9 改名批次');
+    const afterRename = (await readManifest(group)).batches.find(b => b.name === 'C9 改名集合');
     assert.equal(afterRename.stage, 'C');
-    assert.equal(afterRename.tree.n, 'C9 改名批次');
-    assert.equal((await dav('DELETE', `/webdav/${year}/${encodeURIComponent('C9 改名批次')}`)).status, 204);
-    assert.equal((await readManifest(year)).batches.some(b => b.name === 'C9 改名批次'), false);
-    // 写入口必须落在批次内
-    assert.equal((await dav('PUT', `/webdav/${year}/loose.txt`, { body: 'x' })).status, 409);
+    assert.equal(afterRename.tree.n, 'C9 改名集合');
+    assert.equal((await dav('DELETE', `/webdav/${group}/${encodeURIComponent('C9 改名集合')}`)).status, 204);
+    assert.equal((await readManifest(group)).batches.some(b => b.name === 'C9 改名集合'), false);
+    // 写入口必须落在集合内
+    assert.equal((await dav('PUT', `/webdav/${group}/loose.txt`, { body: 'x' })).status, 409);
   });
 
   await t.test('webdav roles: customer can only upload, visitor is read-only', async () => {
-    const year = '2035';
-    const batch = encodeURIComponent('角色批次');
+    const group = '2035';
+    const batch = encodeURIComponent('角色集合');
     const cDir = encodeURIComponent('顾客目录');
     const vDir = encodeURIComponent('访客目录');
-    const cNew = encodeURIComponent('顾客自建批次');
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '角色批次', tree: { n: '角色批次', t: 'd', folderId: '11111111-2222-3333-4444-555555555555', c: [] } },
+    const cNew = encodeURIComponent('顾客自建集合');
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '角色集合', tree: { n: '角色集合', t: 'd', folderId: '11111111-2222-3333-4444-555555555555', c: [] } },
     ] }));
     const customerSecret = customerToken;
     const visitorSecret = visitorToken;
@@ -424,36 +424,36 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
       signal: AbortSignal.timeout(5000),
     });
     // 三种口令并存：管理员仍可全权操作
-    assert.equal((await call('PROPFIND', `/webdav/${year}/`, adminToken, { headers: { Depth: '1' } })).status, 207);
+    assert.equal((await call('PROPFIND', `/webdav/${group}/`, adminToken, { headers: { Depth: '1' } })).status, 207);
     // 顾客：能看、能建目录、能上传
-    assert.equal((await call('PROPFIND', `/webdav/${year}/`, customerSecret, { headers: { Depth: '1' } })).status, 207);
-    assert.equal((await call('MKCOL', `/webdav/${year}/${batch}/${cDir}`, customerSecret)).status, 201);
-    assert.equal((await call('PUT', `/webdav/${year}/${batch}/${cDir}/c.txt`, customerSecret, { body: 'from customer' })).status, 201);
-    const got = await call('GET', `/webdav/${year}/${batch}/${cDir}/c.txt`, customerSecret);
+    assert.equal((await call('PROPFIND', `/webdav/${group}/`, customerSecret, { headers: { Depth: '1' } })).status, 207);
+    assert.equal((await call('MKCOL', `/webdav/${group}/${batch}/${cDir}`, customerSecret)).status, 201);
+    assert.equal((await call('PUT', `/webdav/${group}/${batch}/${cDir}/c.txt`, customerSecret, { body: 'from customer' })).status, 201);
+    const got = await call('GET', `/webdav/${group}/${batch}/${cDir}/c.txt`, customerSecret);
     assert.equal(got.status, 200);
     assert.equal(await got.text(), 'from customer');
     // 顾客：不能覆盖已有文件（只允许新建，或给 0 字节占位补内容）
-    assert.equal((await call('PUT', `/webdav/${year}/${batch}/${cDir}/c.txt`, customerSecret, { body: 'overwritten' })).status, 403);
-    assert.equal(await (await call('GET', `/webdav/${year}/${batch}/${cDir}/c.txt`, customerSecret)).text(), 'from customer');
-    // 顾客：不能删除、不能改名、不能建批次
-    assert.equal((await call('DELETE', `/webdav/${year}/${batch}/${cDir}/c.txt`, customerSecret)).status, 403);
-    assert.equal((await call('MOVE', `/webdav/${year}/${batch}/${cDir}/c.txt`, customerSecret, {
-      headers: { Destination: `${origin}/webdav/${year}/${batch}/${cDir}/d.txt` },
+    assert.equal((await call('PUT', `/webdav/${group}/${batch}/${cDir}/c.txt`, customerSecret, { body: 'overwritten' })).status, 403);
+    assert.equal(await (await call('GET', `/webdav/${group}/${batch}/${cDir}/c.txt`, customerSecret)).text(), 'from customer');
+    // 顾客：不能删除、不能改名、不能建集合
+    assert.equal((await call('DELETE', `/webdav/${group}/${batch}/${cDir}/c.txt`, customerSecret)).status, 403);
+    assert.equal((await call('MOVE', `/webdav/${group}/${batch}/${cDir}/c.txt`, customerSecret, {
+      headers: { Destination: `${origin}/webdav/${group}/${batch}/${cDir}/d.txt` },
     })).status, 403);
-    assert.equal((await call('MKCOL', `/webdav/${year}/${cNew}`, customerSecret)).status, 403);
+    assert.equal((await call('MKCOL', `/webdav/${group}/${cNew}`, customerSecret)).status, 403);
     // 访客：只能看和下载
-    assert.equal((await call('PROPFIND', `/webdav/${year}/`, visitorSecret, { headers: { Depth: '1' } })).status, 207);
-    assert.equal((await call('GET', `/webdav/${year}/${batch}/${cDir}/c.txt`, visitorSecret)).status, 200);
-    assert.equal((await call('PUT', `/webdav/${year}/${batch}/v.txt`, visitorSecret, { body: 'nope' })).status, 403);
-    assert.equal((await call('MKCOL', `/webdav/${year}/${batch}/${vDir}`, visitorSecret)).status, 403);
-    assert.equal((await call('DELETE', `/webdav/${year}/${batch}/${cDir}/c.txt`, visitorSecret)).status, 403);
+    assert.equal((await call('PROPFIND', `/webdav/${group}/`, visitorSecret, { headers: { Depth: '1' } })).status, 207);
+    assert.equal((await call('GET', `/webdav/${group}/${batch}/${cDir}/c.txt`, visitorSecret)).status, 200);
+    assert.equal((await call('PUT', `/webdav/${group}/${batch}/v.txt`, visitorSecret, { body: 'nope' })).status, 403);
+    assert.equal((await call('MKCOL', `/webdav/${group}/${batch}/${vDir}`, visitorSecret)).status, 403);
+    assert.equal((await call('DELETE', `/webdav/${group}/${batch}/${cDir}/c.txt`, visitorSecret)).status, 403);
     // 错误口令仍然 401
-    assert.equal((await call('PROPFIND', `/webdav/${year}/`, 'wrong-secret', { headers: { Depth: '0' } })).status, 401);
+    assert.equal((await call('PROPFIND', `/webdav/${group}/`, 'wrong-secret', { headers: { Depth: '0' } })).status, 401);
     // 被拒绝的写操作确实没落库
-    const manifest = await readManifest(year);
+    const manifest = await readManifest(group);
     const dir = manifest.batches[0].tree.c.find(r => r.n === '顾客目录');
     assert.deepEqual(dir.c.map(r => r.n), ['c.txt']);
-    assert.equal(manifest.batches.some(b => b.name === '顾客自建批次'), false);
+    assert.equal(manifest.batches.some(b => b.name === '顾客自建集合'), false);
   });
 
   await t.test('webdav concurrent PUTs keep every entry (serialized manifest writes)', async () => {
@@ -490,43 +490,43 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
   });
 
   await t.test('lazy catalogue: index, per-batch subtree and online flags', async () => {
-    const year = '2033';
+    const group = '2033';
     const hash = 'c'.repeat(64);
     const key = `cc/${hash}.pdf`;
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '懒加载批次', stage: 'L', type: '考试', tree: { n: '懒加载批次', t: 'd', folderId: '88888888-4444-4444-4444-444444444444', c: [
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '懒加载集合', stage: 'L', type: '考试', tree: { n: '懒加载集合', t: 'd', folderId: '88888888-4444-4444-4444-444444444444', c: [
         { t: 'd', n: '卷子', c: [{ t: 'f', n: '在线卷.pdf', s: 8, h: hash, k: key, e: '.pdf', w: '2026-11-26' }] },
       ] } },
     ] }));
     await mkdir(join(store, 'objects', 'cc'), { recursive: true });
     await writeFile(join(store, 'objects', 'cc', hash + '.pdf'), 'pdfbytes');
-    const index = await api(`seasons/${year}/index`);
+    const index = await api(`groups/${group}/index`);
     assert.equal(index.status, 200);
-    assert.equal(index.body.batches[0].name, '懒加载批次');
+    assert.equal(index.body.batches[0].name, '懒加载集合');
     assert.equal(index.body.batches[0].online, 1);
     assert.equal(index.body.batches[0].tree.c, undefined, '索引里不带子树');
     assert.equal(index.body.totals.online, 1);
     assert.equal(index.body.recent.length, 1);
     assert.equal(index.body.recent[0].o, 1);
     const fid = index.body.batches[0].folderId;
-    const batchRes = await api(`seasons/${year}/batches/${fid}`);
+    const batchRes = await api(`groups/${group}/batches/${fid}`);
     assert.equal(batchRes.status, 200);
     const files = batchRes.body.tree.c[0].c;
     assert.equal(files[0].o, 1, '子树节点要带在线标记');
-    const again = await fetch(origin + `/api/tree2/seasons/${year}/batches/${fid}`, {
+    const again = await fetch(origin + `/api/tree2/groups/${group}/batches/${fid}`, {
       headers: { 'If-None-Match': batchRes.headers.get('etag') },
       signal: AbortSignal.timeout(5000),
     });
     assert.equal(again.status, 304);
-    const full = await api(`seasons/${year}`);
+    const full = await api(`groups/${group}`);
     assert.equal(full.body.batches[0].tree.c[0].c[0].o, 1, '整份清单也带在线标记');
   });
 
-  await t.test('server search: pinyin chain, pruning, online flag, empty q, unknown year', async () => {
-    const year = '2035';
+  await t.test('server search: pinyin chain, pruning, online flag, empty q, unknown group', async () => {
+    const group = '2035';
     const hash = 'd'.repeat(64);
     const key = `dd/${hash}.pdf`;
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
       { name: 'F1 福州一检', stage: 'F', type: '质检', tree: { n: 'F1 福州一检', t: 'd', p: 'fzyj', c: [
         { t: 'd', n: '数学', p: 'sx', c: [
           { t: 'f', n: '数学试卷.pdf', s: 8, h: hash, k: key, e: '.pdf', p: 'sj' },
@@ -542,8 +542,8 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     // 在线标记走 objectKeysCached（10s TTL，早前用例已把缓存捂热）——等缓存过期才能看到刚落盘的对象
     await new Promise(r => setTimeout(r, 10100));
 
-    // 拼音链命中：批次+目录+文件首字母连起来搜
-    const chain = await api(`search/${year}?q=${encodeURIComponent('fzyjsxda')}`);
+    // 拼音链命中：集合+目录+文件首字母连起来搜
+    const chain = await api(`search/${group}?q=${encodeURIComponent('fzyjsxda')}`);
     assert.equal(chain.status, 200);
     assert.equal(chain.body.total, 1, '全链拼音只命中数学答案');
     const dir = chain.body.batches[0].tree.c[0];
@@ -551,66 +551,66 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(dir.c[0].n, '数学答案.pdf');
     assert.equal(dir.c[0].o, 0, '不在对象库里的文件不标在线');
 
-    // 批次拼音命中：没命中的批次不出现在结果里，在库文件要标在线
-    const wide = await api(`search/${year}?q=fzyj`);
+    // 集合拼音命中：没命中的集合不出现在结果里，在库文件要标在线
+    const wide = await api(`search/${group}?q=fzyj`);
     assert.equal(wide.body.total, 2);
     assert.equal(wide.body.batches[0].tree.c[0].c.find(f => f.n === '数学试卷.pdf').o, 1, '在库文件要标在线');
-    assert.equal(wide.body.batches.some(b => b.name === 'G1 省质检'), false, '没命中的批次不出现在结果里');
+    assert.equal(wide.body.batches.some(b => b.name === 'G1 省质检'), false, '没命中的集合不出现在结果里');
 
     // 中文文件名命中
-    const cn = await api(`search/${year}?q=${encodeURIComponent('语文')}`);
+    const cn = await api(`search/${group}?q=${encodeURIComponent('语文')}`);
     assert.equal(cn.body.total, 1);
     assert.equal(cn.body.batches[0].name, 'G1 省质检');
 
-    // 空词 400；不存在的届别 404
-    assert.equal((await api(`search/${year}?q=`)).status, 400);
+    // 空词 400；不存在的分组 404
+    assert.equal((await api(`search/${group}?q=`)).status, 400);
     assert.equal((await api('search/9999?q=a')).status, 404);
   });
 
   await t.test('favorites resolve: keys across batches without full manifests', async () => {
-    const year = '2036';
+    const group = '2036';
     const key1 = '11/' + '1'.repeat(64) + '.pdf';
     const key2 = '22/' + '2'.repeat(64) + '.pdf';
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '甲批次', tree: { n: '甲批次', t: 'd', c: [
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '甲集合', tree: { n: '甲集合', t: 'd', c: [
         { t: 'd', n: '子目录', c: [{ t: 'f', n: '甲卷.pdf', s: 9, k: key1, e: '.pdf', w: '2026-11-30' }] },
       ] } },
-      { name: '乙批次', tree: { n: '乙批次', t: 'd', c: [{ t: 'f', n: '乙卷.pdf', s: 3, k: key2, e: '.pdf' }] } },
+      { name: '乙集合', tree: { n: '乙集合', t: 'd', c: [{ t: 'f', n: '乙卷.pdf', s: 3, k: key2, e: '.pdf' }] } },
     ] }));
     const ghost = '99/' + '9'.repeat(64) + '.pdf';
     const res = await api('favorites', { method: 'POST', body: { keys: [key1, key2, ghost] } });
     assert.equal(res.status, 200);
     const a = res.body.found.find(f => f.k === key1);
-    assert.equal(a.year, year);
-    assert.equal(a.path, '甲批次/子目录', '路径 = 批次名 + 子目录链');
+    assert.equal(a.group, group);
+    assert.equal(a.path, '甲集合/子目录', '路径 = 集合名 + 子目录链');
     assert.equal(a.n, '甲卷.pdf');
     assert.equal(a.s, 9);
     assert.equal(a.w, '2026-11-30');
     assert.equal(a.o, 0, '对象不在库里不标在线');
-    assert.equal(res.body.found.find(f => f.k === key2).path, '乙批次');
+    assert.equal(res.body.found.find(f => f.k === key2).path, '乙集合');
     assert.deepEqual(res.body.missing, [ghost], '查不到的 key 原样回报');
     // 空键 400
     assert.equal((await api('favorites', { method: 'POST', body: { keys: [] } })).status, 400);
   });
 
-  await t.test('non-year season id (2026高考) works end to end', async () => {
+  await t.test('non-numeric group id works end to end', async () => {
     const id = '2026高考';
-    await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', year: id, title: '2026 高考', totals: { batches: 0, files: 0, bytes: 0, online: 0 }, kinds: {}, stages: {}, batches: [] }));
-    const index = await api(`seasons/${encodeURIComponent(id)}/index`);
+    await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', group: id, title: '2026 高考', totals: { batches: 0, files: 0, bytes: 0, online: 0 }, kinds: {}, stages: {}, batches: [] }));
+    const index = await api(`groups/${encodeURIComponent(id)}/index`);
     assert.equal(index.status, 200);
     assert.equal(index.body.title, '2026 高考');
     assert.deepEqual(index.body.batches, []);
-    const full = await api(`seasons/${encodeURIComponent(id)}`);
+    const full = await api(`groups/${encodeURIComponent(id)}`);
     assert.equal(full.status, 200);
-    assert.equal(full.body.year, id);
+    assert.equal(full.body.group, id);
     // keyMetaMap 反查：非年份清单里的文件要能被找到（落地页标题取清单名而不是哈希文件名）
     const gk = 'ab/' + 'ab'.repeat(32) + '.pdf';
     await mkdir(join(store, 'objects', 'ab'), { recursive: true });
     await writeFile(join(store, 'objects', ...gk.split('/')), 'pdf');
-    await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', year: id, title: '2026 高考', totals: { batches: 1, files: 1, bytes: 3, online: 0 }, kinds: {}, stages: {}, batches: [
+    await writeFile(join(data, id + '.json'), JSON.stringify({ schema: 'tree2/1', group: id, title: '2026 高考', totals: { batches: 1, files: 1, bytes: 3, online: 0 }, kinds: {}, stages: {}, batches: [
       { name: '高考真题', tree: { n: '高考真题', t: 'd', c: [{ t: 'f', n: '高考真题.pdf', s: 3, k: gk, e: '.pdf' }] } },
     ] }));
-    const created2 = await api('shortlink', { method: 'POST', body: { year: id, key: gk } });
+    const created2 = await api('shortlink', { method: 'POST', body: { group: id, key: gk } });
     assert.equal(created2.status, 200, JSON.stringify(created2.body));
     // 打开 /s/{key} 落地页：标题应来自 keyMetaMap 反查到的清单名
     const landing = await fetch(origin + '/s/' + gk, { signal: AbortSignal.timeout(5000) });
@@ -620,22 +620,22 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
   });
 
   await t.test('short link requires the pin and throttles guessing', async () => {
-    const year = '2034';
+    const group = '2034';
     const entry = { t: 'f', n: 'short.pdf', k: file.key, s: file.bytes.length };
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '短链批次', tree: { n: '短链批次', t: 'd', c: [entry] } },
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '短链集合', tree: { n: '短链集合', t: 'd', c: [entry] } },
     ] }));
     // 对象要真实存在，创建短链时会 stat
     await mkdir(join(store, 'objects', file.key.split('/')[0]), { recursive: true });
     await writeFile(join(store, 'objects', ...file.key.split('/')), file.bytes);
-    const created = await api('shortlink', { method: 'POST', body: { year, key: file.key, name: 'short.pdf' } });
+    const created = await api('shortlink', { method: 'POST', body: { group, key: file.key, name: 'short.pdf' } });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     const { code, pin, url } = created.body;
     assert.match(code, /^[0-9a-z]{4}$/);
     assert.match(pin, /^[0-9a-z]{4}$/);
     assert.match(url, /\/s\/[0-9a-z]{4}$/);
     // 同一文件再次创建复用短码，不会每次点都发新的
-    const again = await api('shortlink', { method: 'POST', body: { year, key: file.key, name: 'short.pdf' } });
+    const again = await api('shortlink', { method: 'POST', body: { group, key: file.key, name: 'short.pdf' } });
     assert.equal(again.body.code, code);
     assert.equal(again.body.reused, true);
     const open = pathname => fetch(origin + pathname, { signal: AbortSignal.timeout(5000) });
@@ -678,53 +678,53 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
   });
 
   await t.test('whole batch can be merged into another batch', async () => {
-    const year = '2032';
+    const group = '2032';
     const entry = name => ({ t: 'f', n: name, k: file.key, s: file.bytes.length });
     const folder = (n, c) => ({ t: 'd', n, c });
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '待并入批次', tree: folder('待并入批次', [entry('甲.txt'), folder('答案', [entry('乙.txt')])]) },
-      { name: '接收批次', tree: folder('接收批次', [folder('归档', [])]) },
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '待并入集合', tree: folder('待并入集合', [entry('甲.txt'), folder('答案', [entry('乙.txt')])]) },
+      { name: '接收集合', tree: folder('接收集合', [folder('归档', [])]) },
     ] }));
     const arrange = async operation => {
-      const preview = await api('arrange', { method: 'POST', body: { year, ...operation } });
+      const preview = await api('arrange', { method: 'POST', body: { group, ...operation } });
       assert.equal(preview.status, 200, `preview ${JSON.stringify(operation)} => ${preview.status} ${JSON.stringify(preview.body)}`);
-      const applied = await api('arrange', { method: 'POST', body: { year, ...operation, revision: preview.body.revision } });
+      const applied = await api('arrange', { method: 'POST', body: { group, ...operation, revision: preview.body.revision } });
       assert.equal(applied.status, 200);
       return preview.body;
     };
     // 目标目录已存在
-    const first = await arrange({ action: 'move', kind: 'd', source: ['待并入批次'], destination: ['接收批次', '归档'] });
+    const first = await arrange({ action: 'move', kind: 'd', source: ['待并入集合'], destination: ['接收集合', '归档'] });
     assert.equal(first.crossBatch, true);
     assert.equal(first.movedEntries, 2);
     assert.equal(first.movedFiles, 2);
     assert.equal(first.foldersRemoved, 1);
-    const manifest = await readManifest(year);
-    assert.deepEqual(manifest.batches.map(b => b.name), ['接收批次']);
+    const manifest = await readManifest(group);
+    assert.deepEqual(manifest.batches.map(b => b.name), ['接收集合']);
     assert.deepEqual(manifest.batches[0].tree.c.find(r => r.n === '归档').c.map(r => r.n), ['答案', '甲.txt']);
     assert.equal(manifest.totals.files, 2);
     assert.equal(manifest.totals.bytes, 2 * file.bytes.length);
     // 目标目录不存在时自动创建
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '待并入批次', tree: folder('待并入批次', [entry('丙.txt')]) },
-      { name: '接收批次', tree: folder('接收批次', []) },
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '待并入集合', tree: folder('待并入集合', [entry('丙.txt')]) },
+      { name: '接收集合', tree: folder('接收集合', []) },
     ] }));
-    const second = await arrange({ action: 'move', kind: 'd', source: ['待并入批次'], destination: ['接收批次', '新归档'] });
+    const second = await arrange({ action: 'move', kind: 'd', source: ['待并入集合'], destination: ['接收集合', '新归档'] });
     assert.equal(second.foldersCreated, 1);
-    assert.deepEqual((await readManifest(year)).batches[0].tree.c.find(r => r.n === '新归档').c.map(r => r.n), ['丙.txt']);
-    // 拒绝不安全的整批并入
-    await writeFile(join(data, year + '.json'), JSON.stringify({ batches: [
-      { name: '待并入批次', tree: folder('待并入批次', [entry('甲.txt')]) },
-      { name: '接收批次', tree: folder('接收批次', [folder('归档', [entry('甲.txt')])]) },
-      batch('空批次'),
+    assert.deepEqual((await readManifest(group)).batches[0].tree.c.find(r => r.n === '新归档').c.map(r => r.n), ['丙.txt']);
+    // 拒绝不安全的整个并入
+    await writeFile(join(data, group + '.json'), JSON.stringify({ batches: [
+      { name: '待并入集合', tree: folder('待并入集合', [entry('甲.txt')]) },
+      { name: '接收集合', tree: folder('接收集合', [folder('归档', [entry('甲.txt')])]) },
+      batch('空集合'),
     ] }));
-    const conflict = await api('arrange', { method: 'POST', body: { year, action: 'move', kind: 'd', source: ['待并入批次'], destination: ['接收批次', '归档'] } });
+    const conflict = await api('arrange', { method: 'POST', body: { group, action: 'move', kind: 'd', source: ['待并入集合'], destination: ['接收集合', '归档'] } });
     assert.equal(conflict.body.conflictCount, 1);
     assert.deepEqual(conflict.body.conflicts, ['甲.txt']);
-    for (const destination of [['待并入批次', '归档'], ['接收批次'], ['不存在', '归档']]) {
-      const rejected = await api('arrange', { method: 'POST', body: { year, action: 'move', kind: 'd', source: ['待并入批次'], destination } });
+    for (const destination of [['待并入集合', '归档'], ['接收集合'], ['不存在', '归档']]) {
+      const rejected = await api('arrange', { method: 'POST', body: { group, action: 'move', kind: 'd', source: ['待并入集合'], destination } });
       assert.ok(rejected.status === 400 || rejected.status === 404, `${destination.join('/')} => ${rejected.status}`);
     }
-    const empty = await api('arrange', { method: 'POST', body: { year, action: 'move', kind: 'd', source: ['空批次'], destination: ['接收批次', '归档'] } });
+    const empty = await api('arrange', { method: 'POST', body: { group, action: 'move', kind: 'd', source: ['空集合'], destination: ['接收集合', '归档'] } });
     assert.equal(empty.status, 400);
   });
 

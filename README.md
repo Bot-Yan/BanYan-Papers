@@ -1,25 +1,35 @@
 # BanYan-Papers
 
-福州大学备考资料库——按考试批次浏览原卷、答案、听力与解析，支持 PDF / Word / 图片在线预览、内容寻址存储、WebDAV 挂载与短链分享。
+一套轻量、美观、高效的多文件分享框架。
 
-站点入口：`https://treenext.fruits9.fun` ｜ 文件服务：`files.example.com`
+从单个文件到整棵目录树，从在线预览到短链分发，开箱即用。
 
 ---
 
 ## 这是什么
 
-一个「资料库 + 文件库」的组合站点，由两部分组成：
+一个「静态内容站 + 文件服务」的组合，两者职责清晰：
 
 | 部分 | 位置 | 作用 |
 |---|---|---|
-| **静态内容站** | `public/tree2/` | 浏览器打开就是界面：按届别 → 批次 → 目录树浏览资料，点开即预览 |
+| **静态内容站** | `public/tree2/` | 浏览器打开就是界面：按目录树浏览文件，点开即预览 |
 | **文件与清单服务** | `scripts/tree2-files-server.mjs` | 静态站做不了的两件事：① 跨域供 pdf.js 等客户端读文件；② 接收上传（静态站没有写权限） |
 
-设计上的三个关键取舍：
+### 能力一览
+
+- **多文件批量上传**——分片上传（每片 ≤ 8 MB，可乱序、可重传），按 sha256 校验合并
+- **在线预览**——PDF / Word / Excel / 图片 / 文本 / 音频，浏览器内直接看，无需下载
+- **目录树管理**——集合内任意层级的目录，支持移动、改名、整批并入，目录绑定稳定 ID（改名后旧链接不失效）
+- **WebDAV 挂载**——像用本地网盘一样操作，支持 Windows「添加网络位置」/ macOS Finder / rclone
+- **短链分享**——长存储键换成「短码 + 四位提取码」，带限流防枚举
+- **打包下载**——整个目录一键打成 ZIP
+- **入库推送**——文件入库后向外部系统推送事件（可关闭）
+
+### 设计取舍
 
 - **内容寻址存储**——文件按 sha256 命名（`objects/<前两位>/<sha256>.<ext>`），同一份字节在库里只有一份，天然去重；清单（JSON）负责把它翻译成中文名目录树。
 - **零依赖**——服务只用 Node 内置模块，不需要 `npm install`。仓库里那个 87 字节的 `package-lock.json` 就是为了宣示这一点。
-- **清单与代码分离**——清单和届别索引是运行时数据，受 `.deployignore` 保护，部署永远不会用仓库快照覆盖线上最新状态。
+- **清单与代码分离**——清单和分组索引是运行时数据，受 `.deployignore` 保护，部署永远不会用仓库快照覆盖线上最新状态。
 
 ---
 
@@ -46,7 +56,7 @@ set "PORT=8788" && npm run dev
 $env:PORT = '8788'; npm run dev
 ```
 
-**关于本地/线上切换**：本地预览默认只用本地数据，在 `127.0.0.1` 上即使浏览器记得线上 API 也会自动回到同源。临时看线上数据在地址后加 `?api=https://files.example.com`；加 `?api=reset` 切回。
+**关于本地/线上切换**：本地预览默认只用本地数据，在 `127.0.0.1` 上即使浏览器记得线上 API 也会自动回到同源。临时看线上数据在地址后加 `?api=https://<你的部署域名>`；加 `?api=reset` 切回。
 
 ---
 
@@ -89,13 +99,15 @@ $env:PORT = '8788'; npm run dev
 
 | 服务器路径 | 归属 | 部署行为 |
 |---|---|---|
-| `scripts/tree2-*.mjs` | 仓库 | rsync 覆盖 + `systemctl restart tree2` |
+| `scripts/tree2-*.mjs` | 仓库 | rsync 覆盖 + 重启服务 |
 | `public/tree2/`（除 data/ 与根目录清单） | 仓库 | rsync 覆盖 |
 | `public/tree2/music-custom.js` / `.css` | 仓库（**给 Navidrome 用，不是 tree2 页面资源**） | rsync 覆盖；Navidrome 的 customhead/theme 引用本站这两个地址，实现 ±15s/倍速/黑胶播放页外观。改完要同步 Navidrome 侧引用（文件名不变则不用） |
-| `public/tree2/data/`（清单、`seasons.json`） | 服务器（上传/删除/重扫都会改写） | `.deployignore` 保护 |
-| `/srv/treenext/data/` | 服务器（上传日志、分享映射、下载统计、Navidrome 配置） | `.deployignore` 保护。音频预览优先走 `navidrome.json` 的 `internal`（如 `http://127.0.0.1:4533`），未配置则从本地对象读取 |
-| `/srv/treenext/storage/` | 服务器（内容寻址对象库 `objects/`） | `.deployignore` 保护 |
-| `/srv/treenext/preview-cache/`、`backups/` | 服务器 | `.deployignore` 保护 |
+| `public/tree2/data/`（清单、`groups.json`） | 服务器（上传/删除/重扫都会改写） | `.deployignore` 保护 |
+| `<数据目录>/` | 服务器（上传日志、分享映射、下载统计、Navidrome 配置） | `.deployignore` 保护。音频预览优先走 `navidrome.json` 的 `internal`（如 `http://127.0.0.1:4533`），未配置则从本地对象读取 |
+| `<存储目录>/` | 服务器（内容寻址对象库 `objects/`） | `.deployignore` 保护 |
+| `<预览缓存>/`、`<备份目录>/` | 服务器 | `.deployignore` 保护 |
+
+> 上表用占位符表示部署目录，实际路径由 `DEPLOY_PATH` 与 `TREE2_DATA` / `TREE2_STORE` 决定。
 
 存储布局：
 
@@ -115,12 +127,12 @@ storage/tree2/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/tree2/seasons` | 届别索引（`public/tree2/data/seasons.json`） |
-| GET | `/api/tree2/seasons/:year` | 这一届的完整清单 |
-| GET | `/api/tree2/seasons/:year/index` | 预计算的导航索引（含批次完成标记 `done`） |
-| GET | `/api/tree2/seasons/:year/matrix` | 覆盖矩阵接口 |
-| GET | `/api/tree2/seasons/:year/batches/:id` | 单个批次详情 |
-| GET | `/api/tree2/search/:year` | 站内搜索 |
+| GET | `/api/tree2/groups` | 分组索引（`public/tree2/data/groups.json`） |
+| GET | `/api/tree2/groups/:group` | 该分组的完整清单 |
+| GET | `/api/tree2/groups/:group/index` | 预计算的导航索引（含集合完成标记 `done`） |
+| GET | `/api/tree2/groups/:group/matrix` | 覆盖矩阵接口 |
+| GET | `/api/tree2/groups/:group/batches/:id` | 单个集合详情 |
+| GET | `/api/tree2/search/:group` | 站内搜索 |
 | GET | `/api/tree2/stats` | 统计信息 |
 | GET | `/api/tree2/site` | 站点运行时配置（备案号等） |
 | GET | `/api/tree2/health` | 自检：存储路径、清单数、已入库对象数 |
@@ -129,11 +141,11 @@ storage/tree2/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/tree2/files/:year?k=<key>&n=<name>` | 读文件，支持 Range（图片/音频可拖动播放）；`?download=1` 走附件下载 |
-| GET | `/api/tree2/files/:year?h=<sha256>` | 秒传探测：内容是否已在库，返回 `{exists, key}` |
-| GET | `/api/tree2/storage/:year` | 这一届哪些存储键已有真实字节 |
-| PUT | `/api/tree2/files/:year/part?k=<key>&i=0&n=3` | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传） |
-| POST | `/api/tree2/files/:year/commit` | 合并分片 → 校验 sha256 → 落成 key，顺带写进清单 |
+| GET | `/api/tree2/files/:group?k=<key>&n=<name>` | 读文件，支持 Range（图片/音频可拖动播放）；`?download=1` 走附件下载 |
+| GET | `/api/tree2/files/:group?h=<sha256>` | 秒传探测：内容是否已在库，返回 `{exists, key}` |
+| GET | `/api/tree2/storage/:group` | 该分组哪些存储键已有真实字节 |
+| PUT | `/api/tree2/files/:group/part?k=<key>&i=0&n=3` | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传） |
+| POST | `/api/tree2/files/:group/commit` | 合并分片 → 校验 sha256 → 落成 key，顺带写进清单 |
 
 ### 目录操作
 
@@ -142,7 +154,7 @@ storage/tree2/
 | POST | `/api/tree2/arrange` | 整理：预览与执行共用一组参数，带 `revision` 校验 |
 | POST | `/api/tree2/rename` | 改名 |
 | POST | `/api/tree2/remove` | 下架（含引用检查与对象回收） |
-| POST | `/api/tree2/batch` | 批次级操作 |
+| POST | `/api/tree2/batch` | 集合级操作 |
 | POST | `/api/tree2/favorites` | 收藏 |
 
 ### 分享与下载
@@ -155,9 +167,9 @@ storage/tree2/
 | GET | `/s/<存储键>` | 分享落地页（确定性链接）；音频已注册黑胶页则 302 到 `/music/share/<id>` |
 | GET | `/s/<短码>` | 短链落地页，不带 `pin` 出提取码页 |
 | GET | `/s/<旧id>` | 历史随机短链（只读兼容，不再新增） |
-| GET | `/d/id/<届别>/<folderId>` | 目录分享（稳定 ID，改名不失效） |
-| GET | `/d/<届别>/<路径>` | 目录分享（按路径） |
-| GET | `/api/tree2/zip/<year>/<路径>` | 打包下载 |
+| GET | `/d/id/<分组>/<folderId>` | 目录分享（稳定 ID，改名不失效） |
+| GET | `/d/<分组>/<路径>` | 目录分享（按路径） |
+| GET | `/api/tree2/zip/<group>/<路径>` | 打包下载 |
 
 ### 音频与 Navidrome
 
@@ -165,7 +177,7 @@ storage/tree2/
 |---|---|---|
 | GET | `/api/tree2/navidrome` | Navidrome 配置 |
 | GET | `/api/tree2/nd-share` | Navidrome 分享页 |
-| GET | `/api/tree2/vinyl/:year/:track` | 黑胶播放页 |
+| GET | `/api/tree2/vinyl/:group/:track` | 黑胶播放页 |
 | GET | `/api/tree2/vinyl/playlist.js` | 播放列表脚本 |
 
 ### 鉴权
@@ -179,10 +191,10 @@ storage/tree2/
 `scripts/tree2-webdav.mjs` 把「哈希对象库 + 清单 JSON」实时翻译成中文名目录树，挂载在 `/webdav`：
 
 ```
-/webdav/                       → 届别列表（2027届 / 2026届 …）
-/webdav/2027/                  → 该届所有批次
-/webdav/2027/<批次>/            → 批次内目录与文件
-/webdav/2027/<批次>/<子目录>/…   → 递归
+/webdav/                       → 分组列表（任意字符串 id，如 2027 / 2026 / exam-a …）
+/webdav/2027/                  → 该分组的所有集合
+/webdav/2027/<集合>/            → 集合内的目录与文件
+/webdav/2027/<集合>/<子目录>/…   → 递归
 ```
 
 支持 `PROPFIND`、`GET`/`HEAD`（含 Range）、`PUT`、`MKCOL`、`MOVE`、`DELETE`、`LOCK`/`UNLOCK`、`PROPPATCH`。
@@ -193,21 +205,21 @@ Basic 密码填以下任一口令（也接受 `Bearer`），**口令决定角色
 
 | 环境变量 | 角色 | 权限 |
 |---|---|---|
-| `TREE2_TOKEN` / `TREE2_WEBDAV_TOKEN` | 管理员 | 全部读写：上传、建批次、改名、移动、下架 |
-| `TREE2_CUSTOMER_TOKEN` | 顾客 | 只在批次内新建目录与上传文件（不能覆盖已有文件）；不能删除/移动/改名，不能建批次 |
+| `TREE2_TOKEN` / `TREE2_WEBDAV_TOKEN` | 管理员 | 全部读写：上传、建集合、改名、移动、下架 |
+| `TREE2_CUSTOMER_TOKEN` | 顾客 | 只在集合内新建目录与上传文件（不能覆盖已有文件）；不能删除/移动/改名，不能建集合 |
 | `TREE2_VISITOR_TOKEN` | 访客 | 只读：`PROPFIND` 列出、`GET`/`HEAD` 下载 |
 
 `OPTIONS` 排在鉴权之前放行，否则 Windows「添加网络位置」拿不到 `DAV: 1,2` 会判定文件夹无效。越权请求返回 403 并说明原因。
 
-### 批次级操作
+### 集合级操作
 
 ```text
-MKCOL  /webdav/<届>/<批次>         新建批次
-MOVE   /webdav/<届>/<批次>   →  重命名批次（重算 stage/type/date）
-DELETE /webdav/<届>/<批次>         下架整个批次（清单移除 + 引用检查后回收）
+MKCOL  /webdav/<分组>/<集合>         新建集合
+MOVE   /webdav/<分组>/<集合>   →  重命名集合（重算 stage/type/date）
+DELETE /webdav/<分组>/<集合>         下架整个集合（清单移除 + 引用检查后回收）
 ```
 
-届别本身不能通过 WebDAV 删除或移动。
+分组本身不能通过 WebDAV 删除或移动。
 
 **nginx 侧要求**：`/webdav` 反向代理到 `127.0.0.1:8787` 时，必须关闭 `proxy_buffering` / `proxy_request_buffering`，否则大文件上传会整份堆内存。
 
@@ -232,20 +244,20 @@ DELETE /webdav/<届>/<批次>         下架整个批次（清单移除 + 引用
 
 ## 目录整理与离线重扫
 
-`POST /api/tree2/arrange` 使用同一组参数预览及执行。请求带 `year`、`action`、`source` 路径数组，以及操作所需的 `name` 或 `kind`、`destination`。预览返回 `revision`、移动文件数和冲突摘要；执行时带回 `revision`，服务会在写入前重新校验。
+`POST /api/tree2/arrange` 使用同一组参数预览及执行。请求带 `group`、`action`、`source` 路径数组，以及操作所需的 `name` 或 `kind`、`destination`。预览返回 `revision`、移动文件数和冲突摘要；执行时带回 `revision`，服务会在写入前重新校验。
 
-### 跨批次移动
+### 跨集合移动
 
-`destination[0]` 填其他批次名即可把文件或整个文件夹搬到该批次。目标批次必须已存在（不会自动新建），批次内缺失的末级目录会自动创建。跨批次预览会带 `crossBatch: true`，自动创建目录时带 `foldersCreated: 1`。批次统计随内容走，写盘前统一重算。文件夹跨批次移动保留目录身份（`folderId`），旧分享链接继续打开原目录。
+`destination[0]` 填其他批次名即可把文件或整个文件夹搬到该批次。目标批次必须已存在（不会自动新建），批次内缺失的末级目录会自动创建。跨批次预览会带 `crossBatch: true`，自动创建目录时带 `foldersCreated: 1`。批次统计随内容走，写盘前统一重算。文件夹跨集合移动保留目录身份（`folderId`），旧分享链接继续打开原目录。
 
 ### 整批并入
 
-`source` 只有一段批次名且 `kind: 'd'` 时是**整批并入**：把该批次的全部顶层条目搬进 `destination`，然后移除原批次。
+`source` 只有一段集合名且 `kind: 'd'` 时是**整个并入**：把该集合的全部顶层条目搬进 `destination`，然后移除原集合。
 
-- 目标必须是另一批次内的具体目录（不能是批次根目录，不能是自身）
+- 目标必须是另一集合内的具体目录（不能是集合根目录，不能是自身）
 - 目录不存在会自动创建；任一条目与目标同名则整体拒绝
-- 空批次会被拒绝
-- **此操作不可逆**，Console 会在确认弹窗里写明原批次将被移除
+- 空集合会被拒绝
+- **此操作不可逆**，Console 会在确认弹窗里写明原集合将被移除
 
 ### 目录身份与旧链接
 
@@ -266,7 +278,7 @@ node scripts/tree2-preserve-folder-ids.mjs online-2026.json scanned-2026.json re
 
 输入使用同一届的最新线上清单与重扫结果，输出是新文件。
 
-如果离线整理中删除并同名重建了批次或目录，重复使用 `--new "批次名/子目录名"` 标记对应路径（批次根目录直接用批次名）。标记的目录及其子目录会获得新 ID。**发布前核对线上快照仍是最新版本**，避免覆盖重扫期间的新变更。
+如果离线整理中删除并同名重建了集合或目录，重复使用 `--new "集合名/子目录名"` 标记对应路径（集合根目录直接用集合名）。标记的目录及其子目录会获得新 ID。**发布前核对线上快照仍是最新版本**，避免覆盖重扫期间的新变更。
 
 ---
 
@@ -278,7 +290,7 @@ node scripts/tree2-preserve-folder-ids.mjs online-2026.json scanned-2026.json re
 
 `data/update-push.json` 是服务器上的运行数据（受 `.deployignore` 保护），部署不会改写它。换地址或令牌时直接改服务器上的这个文件，或用环境变量覆盖（进程环境优先）。
 
-入库事件通过运行时 `data/update-outbox/` 重试发往 Backend。启用合图时，同群从最近一次入库等待约两分钟，从第一条最多等待约五分钟。群消息附稳定的批次目录链接。
+入库事件通过运行时 `data/update-outbox/` 重试发往 Backend。启用合图时，同群从最近一次入库等待约两分钟，从第一条最多等待约五分钟。群消息附稳定的集合目录链接。
 
 > 离线重扫通过自己的发布工具写清单，**目前未接入此事件**。
 
@@ -293,7 +305,7 @@ const credentials = await readUpdateCredentials(SHARES_DIR);  // 环境变量优
 const endpoint = resolveUpdateEndpoint(cfg, credentials);      // 不满足条件返回 null（=不推送）
 const push = createIngestPush({ sharesDir, endpoint, token, writeLibrary, readManifest });
 
-await push.enqueue({ year, batchId, batch, name, origin, key, folder });  // 入库成功时
+await push.enqueue({ group, batchId, batch, name, origin, key, folder });  // 入库成功时
 push.cancel(file);                                                        // 入库事务失败时撤回
 push.start();                                                             // 服务启动时，返回停止函数
 ```
@@ -306,7 +318,7 @@ push.start();                                                             // 服
 - **发送前回查**：重启可能留下「事件已暂存、manifest 尚未替换」的残局，投递前确认文件真在 manifest 里，否则丢弃
 - **只处理 20xx 年目录**：`/^20\d{2}$/`，其他目录不入队
 - **源站必须是纯 HTTPS**：带路径、查询串、账号密码的一律拒绝
-- **标签清洗**：批次名/文件名截断并去掉控制字符与双向文本控制符，防止注入群消息
+- **标签清洗**：集合名/文件名截断并去掉控制字符与双向文本控制符，防止注入群消息
 - **未配置时全部空转**：`endpoint` 为 null 时 `enqueue()` / `flush()` 都不做事，不影响上传本身
 
 ---
@@ -327,21 +339,21 @@ GitHub Actions（`.github/workflows/deploy.yml`），在**生产机上的自托�
 ```text
 push 到 main  或  workflow_dispatch
      ↓
-runner 标签 [self-hosted, linux, treenext]，以 actions-runner 用户运行
+runner 标签 [self-hosted, linux]（GitHub Actions 自托管 runner）
      ↓
-从服务器上预置的 /srv/treenext-src 拉增量（不经 SSH，不往 Secrets 放服务器私钥）
+从服务器上预置的仓库副本拉增量（不经 SSH，不往 Secrets 放服务器私钥）
      ↓
 node --check 语法检查 → node --test 上传与访客测试（CI 门禁）
      ↓
-rsync --delete --exclude-from=.deployignore → /srv/treenext
+rsync --delete --exclude-from=.deployignore → 部署目录
      ↓
-systemctl restart tree2  →  curl /api/tree2/health 自检
+重启服务  →  curl /api/tree2/health 自检
 ```
 
-- 仓库变量 `DEPLOY_PATH` 可选（缺省 `/srv/treenext`）
-- runner 的 sudo 只放行部署用到的命令：`mkdir` / `rsync` / `systemctl restart tree2`
+- 仓库变量 `DEPLOY_PATH` 指定部署目录
+- runner 的 sudo 只放行部署用到的命令：`mkdir` / `rsync` / `systemctl restart`
 - 目录的 `folderId` 在**每次写盘时补齐**（`scripts/tree2-folders.mjs`），启动时不做迁移
-- 站点运行时配置走环境变量，样例见 `.env.example`；服务器上放 `/etc/treenext.env`（`tree2.service` 的 `EnvironmentFile` 注入，权限 600）
+- 站点运行时配置走环境变量，样例见 `.env.example`；实际值放在服务器上的独立 env 文件里（由 systemd 的 `EnvironmentFile=` 注入，权限 600）
   - 服务端渲染的页脚直接读
   - 静态页与 Navidrome 页脚通过 `/api/tree2/site` 运行时取值
   - 未配置时对应内容自动隐藏
@@ -355,7 +367,7 @@ public/tree2/data/
 *.bak-*  js_tmp_check/  test/
 ```
 
-**清单与届别索引是运行时被服务端改写的**（上传 commit、remove、重扫都会写），仓库里没有它们，部署绝不能用仓库快照覆盖服务器上的最新。
+**清单与分组索引是运行时被服务端改写的**（上传 commit、remove、重扫都会写），仓库里没有它们，部署绝不能用仓库快照覆盖服务器上的最新。
 
 ---
 

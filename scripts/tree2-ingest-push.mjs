@@ -80,7 +80,7 @@ export function updateLabel(value, limit, fallback) {
  * @param {string} options.token            推送用的 Bearer token
  * @param {(fn: Function) => Promise<any>} options.writeLibrary
  *        串行化包装（读 manifest 时要用，避免和入库写入打架）
- * @param {(year: string) => Promise<any>} options.readManifest
+ * @param {(group: string) => Promise<any>} options.readManifest
  *        读某年的 manifest，用于发送前回查文件是否真的入库了
  */
 export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, readManifest, log = () => {} }) {
@@ -96,8 +96,8 @@ export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, rea
    *
    * @returns {Promise<string|undefined>} 事件文件路径；没启用或失败时返回 undefined
    */
-  async function enqueue({ year, batchId, batch, name, origin, key, folder }) {
-    if (!enabled() || !/^20\d{2}$/.test(String(year))) return undefined;
+  async function enqueue({ group, batchId, batch, name, origin, key, folder }) {
+    if (!enabled() || !/^20\d{2}$/.test(String(group))) return undefined;
     const at = new Date().toISOString();
     const eventId = crypto.randomUUID();
     const file = path.join(directory, `${Date.now()}-${eventId}.json`);
@@ -107,9 +107,9 @@ export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, rea
         event: {
           eventId,
           at,
-          year,
+          group,
           batchId,
-          batch: updateLabel(batch, 200, '资料批次'),
+          batch: updateLabel(batch, 200, '资料集合'),
           name: updateLabel(name, 300, '未命名文件'),
           origin: origin === 'admin' ? 'staff' : 'guest',
         },
@@ -156,25 +156,25 @@ export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, rea
             throw error;
           }
           const { event, key, folder, name } = queued;
-          if (!manifests.has(event.year)) {
-            manifests.set(event.year, await readManifest(event.year).catch((error) => {
+          if (!manifests.has(event.group)) {
+            manifests.set(event.group, await readManifest(event.group).catch((error) => {
               if (error.code === 'ENOENT') return null;
               throw error;
             }));
           }
-          const manifest = manifests.get(event.year);
+          const manifest = manifests.get(event.group);
           if (!manifest) {
             // 清单读不到是「暂时不知道」，不是「文件不存在」：保留事件下次再试，
             // 否则清单一时不可用就会静默吞掉一堆推送。
-            log(`[tree2] ${event.year} 清单不可用，推送事件暂留待重试（${name}）`);
+            log(`[tree2] ${event.group} 清单不可用，推送事件暂留待重试（${name}）`);
             continue;
           }
-          // 定位批次：folderId 是主键，但它可能在老数据/新入口里缺位，
-          // 所以退回用事件自带的名字。两条都不中才说明批次真的没了。
+          // 定位集合：folderId 是主键，但它可能在老数据/新入口里缺位，
+          // 所以退回用事件自带的名字。两条都不中才说明集合真的没了。
           const batch = manifest.batches?.find((item) => item.tree.folderId === event.batchId)
             || manifest.batches?.find((item) => item.name === event.batch);
           if (!batch) {
-            log(`[tree2] 找不到批次「${event.batch}」，丢弃推送事件（${name}）`);
+            log(`[tree2] 找不到集合「${event.batch}」，丢弃推送事件（${name}）`);
             await fsp.rm(file, { force: true });
             continue;
           }
@@ -184,7 +184,7 @@ export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, rea
             batch.tree,
           );
           if (parent?.c?.some((child) => child.t === 'f' && child.n === name && child.k === key)) {
-            events.push({ file, event: { ...event, batch: updateLabel(batch.name, 200, '资料批次') } });
+            events.push({ file, event: { ...event, batch: updateLabel(batch.name, 200, '资料集合') } });
           } else {
             // 文件确实不在清单里（可能已被删除或改名），这条事件没有意义。
             log(`[tree2] 文件不在清单中，丢弃推送事件（${event.batch} / ${name}）`);
@@ -200,7 +200,7 @@ export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, rea
           redirect: 'error',
           signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          // backend 的 /api/treenext/updates 只认顶层字段（eventId/at/year/batchId/
+          // backend 的 /api/treenext/updates 只认顶层字段（eventId/at/group/batchId/
           // batch/name/origin），多带 key/folder 会被判「输入内容无效」。所以这里
           // 只发 event 本身，不要发整个包装对象。
           body: JSON.stringify(event),

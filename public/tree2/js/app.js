@@ -1,4 +1,4 @@
-// tree2/js/app.js —— 页面逻辑：届别 → 批次/目录 → 文件，搜索、筛选、路由、预览、上传。
+// tree2/js/app.js —— 页面逻辑：分组 → 集合/目录 → 文件，搜索、筛选、路由、预览、上传。
 //
 // 几个刻意的设计：
 //   * 目录树按需渲染：1328 个文件一次性铺开会卡，只渲染展开到的那一层；
@@ -6,7 +6,7 @@
 //   * 在线状态来自 /api/tree2/storage：有真实字节的文件才能预览/下载，其余走网盘兜底。
 
 // 版本号：改动这三个文件时同步递增，让浏览器一定拿到新的（见 index.html 里的 ?v=）。
-import { listSeasons, loadSeasonIndex, loadBatch, searchYear, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261130-fav';
+import { listGroups, loadGroupIndex, loadBatch, searchGroup, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261130-fav';
 import { kindOf, canRender, extOf, render, disposePdf, disposeWord } from './preview.js?v=20261116-word-layout';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -37,10 +37,10 @@ if (p2ToggleBtn) {
 }
 
 const state = {
-  seasons: [],
-  season: null, // 当前届的元数据（seasons.json 里的一条）
-  manifest: null, // 当前届的轻量索引（批次树按需懒加载，搜索/收藏时才拉全量）
-  fullLoaded: null, // 已拉过整份清单的届别（搜索/收藏/文件深链用）
+  groups: [],
+  group: null, // 当前分组的元数据（groups.json 里的一条）
+  manifest: null, // 当前分组的轻量索引（集合树按需懒加载，搜索/收藏时才拉全量）
+  fullLoaded: null, // 已拉过整份清单的分组（搜索/收藏/文件深链用）
   query: { s: '2026', p: '', q: '', k: '', fav: '' },
   open: new Set(), // 展开中的目录路径
   sort: pref.get('sort', 'date') === 'tree' ? 'date' : pref.get('sort', 'date'), // date | name | size
@@ -139,19 +139,19 @@ function toast(msg, bad = false) {
 }
 
 function seg(path) {
-  // 路径在 URL 与清单里都用 "/" 分隔的相对路径（空 = 届根）
+  // 路径在 URL 与清单里都用 "/" 分隔的相对路径（空 = 分组根）
   return path ? path.split('/').filter(Boolean) : [];
 }
 const joinPath = (a, b) => (a ? `${a}/${b}` : b);
 const parentOf = (p) => seg(p).slice(0, -1).join('/');
 
-/** 阶段是虚拟层：路径写成 stage:A，批次本身仍是 A1福州一检…（旧链接不受影响）。 */
+/** 阶段是虚拟层：路径写成 stage:A，集合本身仍是 A1福州一检…（旧链接不受影响）。 */
 const STAGE = 'stage:';
 const isStage = (p) => typeof p === 'string' && p.startsWith(STAGE);
 const stageKey = (p) => p.slice(STAGE.length);
 const stagePath = (s) => `${STAGE}${s}`;
 
-/** 一个阶段的虚拟节点：子节点就是该阶段的批次。 */
+/** 一个阶段的虚拟节点：子节点就是该阶段的集合。 */
 function stageNode(s) {
   const meta = (state.manifest && state.manifest.stages && state.manifest.stages[s]) || { name: s };
   const batches = (state.manifest ? state.manifest.batches : []).filter((b) => b.stage === s);
@@ -166,7 +166,7 @@ function stageNode(s) {
 
 const batchByName = (name) => (state.manifest ? state.manifest.batches.find((b) => b.name === name) : null);
 
-/** 按路径找到节点：支持 stage:A、批次名、批次/子目录… */
+/** 按路径找到节点：支持 stage:A、集合名、集合/子目录… */
 function nodeAt(path) {
   if (!state.manifest) return null;
   if (!path) return rootOf();
@@ -186,7 +186,7 @@ function nodeAt(path) {
   return node || null;
 }
 
-/** 上一级：子目录 → 批次 → 阶段 → 首页。 */
+/** 上一级：子目录 → 集合 → 阶段 → 首页。 */
 function parentPath(p) {
   if (!p) return '';
   if (isStage(p)) return '';
@@ -212,12 +212,12 @@ function crumbTrail(p) {
   return out;
 }
 
-/** 子节点路径：阶段的子节点是批次（用批次名），其余按目录层级拼。 */
+/** 子节点路径：阶段的子节点是集合（用集合名），其余按目录层级拼。 */
 const childPath = (parent, child) => (isStage(parent) ? child.n : joinPath(parent, child.n));
 
 /** 目录/文件是否符合当前搜索与类型筛选；返回 null 表示被过滤掉，否则返回命中计数。 */
 function matchNode(node, q, kind, pathPy = '') {
-  // here = 批次/上级目录 + 当前节点 的拼音首字母串（清单里的 p 字段）
+  // here = 集合/上级目录 + 当前节点 的拼音首字母串（清单里的 p 字段）
   const here = pathPy + (node.p || '');
   if (node.t === 'f') {
     if (kind && node.e !== `.${kind}` && kindOf(node.n) !== kind) return null;
@@ -256,14 +256,14 @@ const isOnline = (f) => Boolean(f && f.k && f.o === 1);
 
 const batchInFlight = new Map();
 
-/** 批次子树懒加载：左树展开/目录页只拉对应批次（gzip 后中位 ~2KB）。 */
+/** 集合子树懒加载：左树展开/目录页只拉对应集合（gzip 后中位 ~2KB）。 */
 async function ensureBatch(batchNode) {
   if (batchNode.c) return;
-  const year = state.query.s;
-  const key = `${year}/${batchNode.folderId || batchNode.n}`;
+  const group = state.query.s;
+  const key = `${group}/${batchNode.folderId || batchNode.n}`;
   const pending = batchInFlight.get(key);
   if (pending) return pending;
-  const p = loadBatch(year, batchNode.folderId || batchNode.n)
+  const p = loadBatch(group, batchNode.folderId || batchNode.n)
     .then((data) => {
       batchNode.c = (data.tree && data.tree.c) || [];
       if (data.tree && data.tree.p) batchNode.p = data.tree.p;
@@ -279,18 +279,18 @@ async function ensureBatch(batchNode) {
 
 const searchInFlight = new Map();
 
-/** 服务端搜索：把返回的剪枝批次子树合并进当前索引，左树/右侧都只显示命中内容。 */
-async function ensureSearch(year, q) {
+/** 服务端搜索：把返回的剪枝集合子树合并进当前索引，左树/右侧都只显示命中内容。 */
+async function ensureSearch(group, q) {
   // 同一个词已合并过就不再请求（打字防抖后连续 renderAll 会重复进来）
   if (state.manifest.searchMerged && state.manifest.searchQ === q) return;
   // 同词并发去重：上一次请求还没回来时，后续 renderAll 共用同一个 promise
-  const key = `${year}/${q}`;
+  const key = `${group}/${q}`;
   const pending = searchInFlight.get(key);
   if (pending) return pending;
   const task = (async () => {
-    const data = await searchYear(year, q);
+    const data = await searchGroup(group, q);
     for (const b of state.manifest.batches) {
-      // 无条件暂存现状（含还没懒加载、tree.c 为 undefined 的批次），退出搜索时原样还原
+      // 无条件暂存现状（含还没懒加载、tree.c 为 undefined 的集合），退出搜索时原样还原
       b.treeStash = b.tree.c;
       const sb = data.batches.find((x) => x.name === b.name);
       b.tree.c = sb ? sb.tree.c : undefined;
@@ -306,7 +306,7 @@ async function ensureSearch(year, q) {
   }
 }
 
-/** 退出搜索：把搜索期间被剪枝覆盖的批次子树还原成原样（undefined → 回到懒加载态）。 */
+/** 退出搜索：把搜索期间被剪枝覆盖的集合子树还原成原样（undefined → 回到懒加载态）。 */
 function restoreSearch() {
   if (!state.manifest || !state.manifest.searchMerged) return;
   for (const b of state.manifest.batches) {
@@ -333,9 +333,9 @@ function hashPath() {
 }
 
 /**
- * @param {boolean} restore  true = 恢复路径（前进后退用）；false = 只认届别（首次加载用）
+ * @param {boolean} restore  true = 恢复路径（前进后退用）；false = 只认分组（首次加载用）
  *
- * 刷新一律回首页：不恢复 p/q/k。详情页、批次页的地址是给"前进后退"和分享用的，
+ * 刷新一律回首页：不恢复 p/q/k。详情页、集合页的地址是给"前进后退"和分享用的，
  * 但刷新时很容易踩空——旧链接、改过名的文件、路径里的特殊字符、被截断的 hash，
  * 任何一个都会让页面落在一个找不到的路径上然后报错。刷新回首页永远不会错。
  * 前进后退则必须恢复，否则后退键会变成"回首页"，那是另一回事。
@@ -343,8 +343,8 @@ function hashPath() {
 function readUrl(restore = false) {
   const u = new URLSearchParams(location.search);
   state.query = {
-    // 没有明确 ?s= 时先空着，boot 里等届别列表拿到后选「最新一届」或上次浏览的届
-    s: u.get('s') || pref.get('season', ''),
+    // 没有明确 ?s= 时先空着，boot 里等分组列表拿到后选「最新分组」或上次浏览的分组
+    s: u.get('s') || pref.get('group', ''),
     p: restore ? u.get('p') ?? hashPath() : '',
     q: restore ? u.get('q') || '' : '',
     k: restore ? u.get('k') || '' : '',
@@ -375,7 +375,7 @@ function go(patch, push = true) {
   // 跳去浏览内容时自动退出收藏视图（除非本次明确要的是收藏）
   if (patch.fav === undefined && patch.p !== undefined) state.query.fav = '';
   if (patch.p !== undefined) state.query.p = patch.p;
-  pref.set('season', state.query.s);
+  pref.set('group', state.query.s);
   writeUrl(push);
   renderAll();
   // 手机上选定了目录就退出搜索态：搜索框落回页面底部，目录树收起，让位给文件列表
@@ -509,16 +509,16 @@ async function boot() {
   if (pref.get('searchHintSeen', false)) $('#search-form')?.classList.add('t2-search-hint-off');
   try {
     renderKindChips();
-    state.seasons = await listSeasons();
+    state.groups = await listGroups();
     wire();
-    // 地址里带了具体届（或上次浏览过）→ 直接进那一届的资料库；
-    // 什么都没有 → 站点主页（像老 tree 的 index：品牌 + 届别卡片）
-    if (state.query.s && state.seasons.some((s) => String(s.id) === state.query.s)) {
-      await openSeason(state.query.s);
-      renderSeasons();
+    // 地址里带了具体分组（或上次浏览过）→ 直接进该分组的资料库；
+    // 什么都没有 → 站点主页（像老 tree 的 index：品牌 + 分组卡片）
+    if (state.query.s && state.groups.some((s) => String(s.id) === state.query.s)) {
+      await openGroup(state.query.s);
+      renderGroups();
       await renderAll();
       if (!restoreViewer()) writeUrl(false);
-      pref.set('season', state.query.s);
+      pref.set('group', state.query.s);
     } else {
       enterSiteHome();
     }
@@ -529,14 +529,14 @@ async function boot() {
   }
 }
 
-/** 站点主页：选一届进资料库（仿老 tree 的 index.html）。 */
+/** 站点主页：选一个分组进资料库（仿老 tree 的 index.html）。 */
 function enterSiteHome() {
   state.query.s = '';
   state.manifest = null;
   document.body.classList.add('t2-site-home');
   $('#shell')?.classList.add('no-tree');
   $('#search-form')?.classList.add('t2-search-site-home');
-  renderSeasons();
+  renderGroups();
   renderSiteHome();
 }
 
@@ -549,52 +549,52 @@ function leaveSiteHome() {
 function renderSiteHome() {
   const main = $('#page');
   if (!main) return;
-  const cards = state.seasons
+  const cards = state.groups
     .map(
       (s) => `
-      <a class="t2-year-card" href="/?s=${esc(s.id)}" data-s="${esc(s.id)}">
-        <div class="t2-year-top"><span>备考资料</span><span aria-hidden="true">↗</span></div>
+      <a class="t2-group-card" href="/?s=${esc(s.id)}" data-s="${esc(s.id)}">
+        <div class="t2-group-top"><span>备考资料</span><span aria-hidden="true">↗</span></div>
         <h3>${esc(s.title || String(s.id))}</h3>
         <p>${esc(s.subtitle || `${s.files || 0} 个文件 · ${fmtSize(s.bytes || 0)}`)}</p>
-        <span class="t2-year-go">查看资料目录 →</span>
+        <span class="t2-group-go">查看资料目录 →</span>
       </a>`,
     )
     .join('');
-  const last = pref.get('season', '');
-  const lastSeason = state.seasons.find((s) => String(s.id) === String(last));
+  const last = pref.get('group', '');
+  const lastGroup = state.groups.find((s) => String(s.id) === String(last));
   main.innerHTML = `
     <section class="t2-site-hero">
       <div class="t2-kicker">福建高考 · 备考资料库</div>
       <h1 class="t2-title">少一点找题，<br>多一点<em>安心备考。</em></h1>
-      <p class="t2-deck">把省内各届备考资料整理在一起：原卷、答案、听力与解析，<br>按考试批次归档，选好届别一站直达。</p>
-      ${lastSeason ? `<a class="t2-btn primary" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;text-decoration:none" href="/?s=${esc(lastSeason.id)}">继续浏览 ${esc(lastSeason.title || lastSeason.id)} →</a>` : ''}
+      <p class="t2-deck">把省内各分组备考资料整理在一起：原卷、答案、听力与解析，<br>按考试集合归档，选好分组一站直达。</p>
+      ${lastGroup ? `<a class="t2-btn primary" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;text-decoration:none" href="/?s=${esc(lastGroup.id)}">继续浏览 ${esc(lastGroup.title || lastGroup.id)} →</a>` : ''}
     </section>
-    <section class="t2-site-years">
-      <h3 style="font-family:var(--serif);margin:0 0 12px">从你的届别开始</h3>
-      <div class="t2-year-grid">${cards}</div>
-      <p class="t2-deck" style="margin-top:16px;font-size:12.5px">进入后可以用顶部的届别切换随时互跳；文件页的「分享」按钮能拿到直达短链。</p>
+    <section class="t2-site-groups">
+      <h3 style="font-family:var(--serif);margin:0 0 12px">从你的分组开始</h3>
+      <div class="t2-group-grid">${cards}</div>
+      <p class="t2-deck" style="margin-top:16px;font-size:12.5px">进入后可以用顶部的分组切换随时互跳；文件页的「分享」按钮能拿到直达短链。</p>
     </section>`;
   main.querySelectorAll('[data-s]').forEach((a) =>
     a.addEventListener('click', (e) => {
       e.preventDefault();
-      switchSeason(a.dataset.s);
+      switchGroup(a.dataset.s);
     }),
   );
 }
 
-async function openSeason(id) {
+async function openGroup(id) {
   state.query.s = String(id);
-  state.season = state.seasons.find((s) => String(s.id) === String(id)) || { id: String(id), title: `${id} 届` };
+  state.group = state.groups.find((s) => String(s.id) === String(id)) || { id: String(id), title: `${id} 届` };
   try {
-    // 首屏只拉轻量索引（批次名单 + 计数 + 最近新增），点开哪个批次再拉哪个批次
-    state.manifest = await loadSeasonIndex(state.query.s);
+    // 首屏只拉轻量索引（集合名单 + 计数 + 最近新增），点开哪个集合再拉哪个集合
+    state.manifest = await loadGroupIndex(state.query.s);
   } catch (e) {
     state.manifest = null;
-    // 往上抛，让 boot() 统一处理——否则后面 renderSeasons/renderAll 会在没有清单的状态下空跑
-    throw new Error(`这一届的清单还没生成：${e.message}`);
+    // 往上抛，让 boot() 统一处理——否则后面 renderGroups/renderAll 会在没有清单的状态下空跑
+    throw new Error(`该分组的清单还没生成：${e.message}`);
   }
-  // 只展开 URL 里指定的那层；不再默认展开第一个批次——
-  // A1 一旦自动展开就会铺开三十多个文件，后面的批次全被挤到屏幕外。
+  // 只展开 URL 里指定的那层；不再默认展开第一个集合——
+  // A1 一旦自动展开就会铺开三十多个文件，后面的集合全被挤到屏幕外。
   state.open = new Set(state.query.p ? [state.query.p] : []);
 }
 
@@ -621,28 +621,28 @@ function showFatal(msg) {
   </section>`;
 }
 
-/** 顶栏届别切换。 */
-function renderSeasons() {
-  const box = $('#seasons');
+/** 顶栏分组切换。 */
+function renderGroups() {
+  const box = $('#groups');
   if (!box) return;
-  box.innerHTML = state.seasons
-    .map((s) => `<button class="t2-season" type="button" data-s="${esc(s.id)}" aria-current="${String(s.id) === state.query.s}">${esc(s.title)}</button>`)
+  box.innerHTML = state.groups
+    .map((s) => `<button class="t2-group" type="button" data-s="${esc(s.id)}" aria-current="${String(s.id) === state.query.s}">${esc(s.title)}</button>`)
     .join('');
   box.onclick = (e) => {
     const b = e.target.closest('[data-s]');
-    if (b) switchSeason(b.dataset.s);
+    if (b) switchGroup(b.dataset.s);
   };
 }
 
-async function switchSeason(id) {
+async function switchGroup(id) {
   if (String(id) === state.query.s) return;
   state.open = new Set();
   leaveSiteHome();
   try {
-    await openSeason(id);
+    await openGroup(id);
   } catch (e) {
     // 服务重启/网络抖动时给句话，别静默得像按钮坏了
-    toast(`切换到 ${id} 届失败：${e.message || e}`, true);
+    toast(`切换到 ${id} 分组失败：${e.message || e}`, true);
     return;
   }
   state.query.p = '';
@@ -658,7 +658,7 @@ function renderTree() {
     host.innerHTML = '';
     return;
   }
-  // 整棵树每点一次都会重建，记住滚动位置，否则点中一个靠下的批次会跳回顶部，
+  // 整棵树每点一次都会重建，记住滚动位置，否则点中一个靠下的集合会跳回顶部，
   // 看起来像"点了没反应"。
   const keepScroll = host.scrollTop;
   const q = state.query.q.trim().toLowerCase();
@@ -667,14 +667,14 @@ function renderTree() {
   const list = document.createElement('div');
   const needFilter = Boolean(q || kind);
   if (needFilter) {
-    // 搜索时摊平到"批次"这一层，命中列表更直观（不再套阶段）
+    // 搜索时摊平到"集合"这一层，命中列表更直观（不再套阶段）
     for (const b of state.manifest.batches) {
       const m = matchNode(b.tree, q, kind);
       if (!m) continue;
       list.appendChild(renderNode(b.tree, b.tree.n, 1, m.files, true));
     }
   } else {
-    // 默认按阶段分组：A / B / C … 每个阶段下挂它的批次
+    // 默认按阶段分组：A / B / C … 每个阶段下挂它的集合
     const stages = [...new Set(state.manifest.batches.map((b) => b.stage))];
     for (const s of stages) {
       const sn = stageNode(s);
@@ -702,8 +702,8 @@ function countFiles(node) {
  * 桌面端仍走 click。移动超过 12px 视为滑动，不当作点击。
  *
  * pointerup 里 go() 会同步重建 DOM，随后浏览器合成的 click 会落在**新节点**上
- * （比如批次页换成了文件列表，就正好点开第一张卷子）。所以抬手后短暂设个护栏，
- * 在捕获阶段把这次合成的 click 吃掉，避免"点批次又连带点开文件"。
+ * （比如集合页换成了文件列表，就正好点开第一张卷子）。所以抬手后短暂设个护栏，
+ * 在捕获阶段把这次合成的 click 吃掉，避免"点集合又连带点开文件"。
  */
 let tapGuardUntil = 0;
 document.addEventListener(
@@ -804,7 +804,7 @@ function renderNode(node, path, depth, count, needFilter) {
           kids.appendChild(c.t === 'd' ? renderNode(c, childPath(path, c), depth + 1, m.files, needFilter) : renderFileNode(c, path));
         }
       };
-      // 批次根的子树还没加载（懒加载）→ 先拉这个批次再铺开
+      // 集合根的子树还没加载（懒加载）→ 先拉这个集合再铺开
       if (!node.c && node.folderId) {
         kids.innerHTML = '<div class="t2-empty">正在加载…</div>';
         ensureBatch(node).then(fill).catch(() => { kids.innerHTML = '<div class="t2-empty">加载失败，请再点一次</div>'; });
@@ -871,7 +871,7 @@ function renderMain() {
     return;
   }
   const path = state.query.p;
-  // 搜索态：右侧整页切换成跨批次的全局结果（左树照旧显示命中的批次/文件）
+  // 搜索态：右侧整页切换成跨集合的全局结果（左树照旧显示命中的集合/文件）
   if (state.query.q) return renderSearchResults(main);
   if (state.query.fav) return renderFavorites(main);
   if (!path) return renderHome(main);
@@ -899,7 +899,7 @@ function rootOf() {
   return { n: state.manifest.title, t: 'd', c: state.manifest.batches.map((b) => b.tree) };
 }
 
-/** 阶段汇总页：A / B / C … 列出该阶段下所有批次。 */
+/** 阶段汇总页：A / B / C … 列出该阶段下所有集合。 */
 function renderStage(main, path, node) {
   const s = stageKey(path);
   const meta = (state.manifest.stages && state.manifest.stages[s]) || { name: s };
@@ -919,7 +919,7 @@ function renderStage(main, path, node) {
     <div class="t2-bar">
       <button class="t2-btn" type="button" data-act="crumb" data-to="">↑ 上一级（${esc(state.manifest.title)}）</button>
       <span class="t2-grow"></span>
-      <span class="t2-deck" style="font-size:12.5px">点批次进入文件列表</span>
+      <span class="t2-deck" style="font-size:12.5px">点集合进入文件列表</span>
     </div>
     <ul class="t2-batches"></ul>`;
 
@@ -937,7 +937,7 @@ function renderStage(main, path, node) {
     bindTap(li, () => go({ p: b.name }));
     ul.appendChild(li);
   }
-  if (!batches.length) ul.innerHTML = `<li class="t2-empty">这个阶段还没有批次</li>`;
+  if (!batches.length) ul.innerHTML = `<li class="t2-empty">这个阶段还没有集合</li>`;
 
   main.querySelectorAll('[data-crumb]').forEach((a) =>
     a.addEventListener('click', (e) => {
@@ -948,7 +948,7 @@ function renderStage(main, path, node) {
   main.querySelector('[data-act="crumb"]').onclick = () => go({ p: '' });
 }
 
-/** 搜索结果页：跨批次列出所有命中文件（文件名或「路径+文件」拼音首字母命中）。 */
+/** 搜索结果页：跨集合列出所有命中文件（文件名或「路径+文件」拼音首字母命中）。 */
 function renderSearchResults(main) {
   const q = state.query.q.trim().toLowerCase();
   const kind = state.query.k;
@@ -988,14 +988,14 @@ function renderSearchResults(main) {
   for (const h of hits) ul.appendChild(fileRow(h.file, h.path, false, state.query.s));
 }
 
-/** 收藏夹视图：收藏存在本浏览器，打开时把 key 批量发给服务端反查元数据（不再逐届拉整份清单）。 */
+/** 收藏夹视图：收藏存在本浏览器，打开时把 key 批量发给服务端反查元数据（不再逐个分组拉整份清单）。 */
 async function renderFavorites(main) {
   const want = state.query.fav; // 过期渲染守卫：await 期间用户点去别处就丢弃
   const hits = [];
   try {
     if (favSet.size) {
       const data = await resolveFavorites([...favSet]);
-      for (const f of data.found || []) hits.push({ file: f, path: f.path, season: String(f.year) });
+      for (const f of data.found || []) hits.push({ file: f, path: f.path, group: String(f.group) });
     }
   } catch (e) {
     toast(`收藏加载失败：${e.message || e}`, true);
@@ -1018,7 +1018,7 @@ async function renderFavorites(main) {
     ul.innerHTML = '<li class="t2-empty">还没有收藏。点击资料库里文件名旁的星标即可收藏。</li>';
     return;
   }
-  for (const h of hits) ul.appendChild(fileRow(h.file, h.path, false, h.season));
+  for (const h of hits) ul.appendChild(fileRow(h.file, h.path, false, h.group));
   main.querySelector('[data-act="fav-back"]').onclick = () => go({ fav: '', p: '' });
 }
 
@@ -1026,8 +1026,8 @@ function renderHome(main) {
   const t = state.manifest.totals;
   const kinds = state.manifest.kinds || {};
   const stages = state.manifest.stages || {};
-  const year = state.manifest.year || state.query.s;
-  const title = state.manifest.title || `${year} 届`;
+  const group = state.manifest.group || state.query.s;
+  const title = state.manifest.title || `${group}`;
   const byStage = {};
   for (const b of state.manifest.batches) byStage[b.stage] = (byStage[b.stage] || 0) + 1;
   const freshLimit = 12;
@@ -1036,8 +1036,8 @@ function renderHome(main) {
   main.innerHTML = `
     <section class="t2-hero">
       <div class="t2-kicker">资料库 · ${esc(title)}</div>
-      <h1 class="t2-title">福建高考备考资料 <em>${esc(year)}</em></h1>
-      <p class="t2-deck">按考试批次归档：原卷、答案、听力、解析。左侧目录树逐层展开；有真实文件入库的条目可以<strong>在线预览</strong>（PDF / Word / 图片免下载），没有的走网盘。</p>
+      <h1 class="t2-title">福建高考备考资料 <em>${esc(group)}</em></h1>
+      <p class="t2-deck">按考试集合归档：原卷、答案、听力、解析。左侧目录树逐层展开；有真实文件入库的条目可以<strong>在线预览</strong>（PDF / Word / 图片免下载），没有的走网盘。</p>
       <div class="t2-stats">
         <div class="t2-stat"><b>${t.batches ?? state.manifest.batches.length}</b><span>场考试</span></div>
         <div class="t2-stat"><b>${t.files}</b><span>条资料</span></div>
@@ -1060,8 +1060,8 @@ function renderHome(main) {
     <section class="t2-start">
       <h3 style="font-family:var(--serif);margin:0 0 10px">怎么找</h3>
       <ol class="t2-steps">
-        <li><span>在左栏按<strong>考试批次</strong>展开（A1 福州一检、G2 省质检…），或在顶栏直接搜文件名，比如「英语 听力」「厦门二检」。</span></li>
-        <li><span>点目录右侧的文件名：<strong>绿色圆点</strong>表示已入库，可在线看 PDF / Word；没有圆点的点「下载」或用每届的网盘兜底。</span></li>
+        <li><span>在左栏按<strong>考试集合</strong>展开（A1 福州一检、G2 省质检…），或在顶栏直接搜文件名，比如「英语 听力」「厦门二检」。</span></li>
+        <li><span>点目录右侧的文件名：<strong>绿色圆点</strong>表示已入库，可在线看 PDF / Word；没有圆点的点「下载」或用每分组的网盘兜底。</span></li>
         <li><span>想把某份卷子/听力发给同学？点文件旁的<strong>「分享」</strong>拿到一条短链——同一份资料所有人用同一个链接，打开就是预览/下载页（听力直接是播放页）。</span></li>
       </ol>
       <h3 style="font-family:var(--serif);margin:26px 0 10px">按阶段</h3>
@@ -1076,7 +1076,7 @@ function renderHome(main) {
       ${
         true
           ? ''
-          : `<p style="margin-top:22px;font-size:13px;color:var(--sub)">当前届没有配置文件存储，预览按钮会提示"未入库"。配置方法见 <code>docs/tree2.md</code>。</p>`
+          : `<p style="margin-top:22px;font-size:13px;color:var(--sub)">当前分组没有配置文件存储，预览按钮会提示"未入库"。配置方法见 <code>docs/tree2.md</code>。</p>`
       }
     </section>`;
   const freshUl = main.querySelector('#fresh-list');
@@ -1155,12 +1155,12 @@ function renderFolder(main, path, node, focusFile) {
       go({ p: a.dataset.crumb });
     }),
   );
-  // 用按钮上算好的 data-to，别在这里重新用 parentOf —— 批次层要回到它的阶段页
+  // 用按钮上算好的 data-to，别在这里重新用 parentOf —— 集合层要回到它的阶段页
   main.querySelector('[data-act="crumb"]').onclick = (e) => go({ p: e.currentTarget.dataset.to || '' });
 }
 
-function fileRow(file, parent, focus, season) {
-  season = season || state.query.s;
+function fileRow(file, parent, focus, group) {
+  group = group || state.query.s;
   const li = document.createElement('li');
   li.className = `t2-file${isOnline(file) ? ' is-online' : ''}`;
   const k = kindOf(file.n);
@@ -1197,7 +1197,7 @@ function fileRow(file, parent, focus, season) {
   };
   li.querySelector('[data-a="share"]').onclick = (e) => {
     e.stopPropagation();
-    doShare(file, season);
+    doShare(file, group);
   };
   li.querySelector('[data-a="view"]').onclick = (e) => {
     e.stopPropagation();
@@ -1205,7 +1205,7 @@ function fileRow(file, parent, focus, season) {
   };
   li.querySelector('[data-a="down"]').onclick = (e) => {
     e.stopPropagation();
-    location.href = fileUrl(season, file, { download: true });
+    location.href = fileUrl(group, file, { download: true });
   };
   bindTap(li, () => openViewer(file, parent));
   if (focus) {
@@ -1244,16 +1244,16 @@ function showVinylFrame(session, expanded) {
   session.frame.inert = !show;
 }
 
-function mountVinylPlayer(file, parent, season) {
+function mountVinylPlayer(file, parent, group) {
   const track = encodeURIComponent(file.k.split('/').at(-1));
-  const standalone = new URL(`/api/tree2/vinyl/${encodeURIComponent(season)}/${track}`, apiBase() || location.origin);
+  const standalone = new URL(`/api/tree2/vinyl/${encodeURIComponent(group)}/${track}`, apiBase() || location.origin);
   const frame = document.createElement('iframe');
   frame.className = 't2-vinyl-frame';
   frame.title = '黑胶播放器';
   frame.allow = 'autoplay';
   frame.referrerPolicy = 'origin';
   frame.src = `${standalone.href}?t2embed=1`;
-  const session = { frame, file, parent, season, activeKey: file.k, origin: standalone.origin, ready: false, playing: false };
+  const session = { frame, file, parent, group, activeKey: file.k, origin: standalone.origin, ready: false, playing: false };
   session.startup = setTimeout(() => {
     if (audioSession !== session || session.ready) return;
     const loading = $('#v-body [data-vinyl-loading]');
@@ -1264,7 +1264,7 @@ function mountVinylPlayer(file, parent, season) {
   $('#vinyl-host').append(frame);
 }
 
-async function openViewer(file, parent, restore = false, season = state.query.s, resumeAudio = false) {
+async function openViewer(file, parent, restore = false, group = state.query.s, resumeAudio = false) {
   disposePdf(); // 上一个预览若是 PDF，先把它的内存/监听器释放掉
   disposeWord();
   const box = $('#viewer');
@@ -1278,8 +1278,8 @@ async function openViewer(file, parent, restore = false, season = state.query.s,
   const sameAudio = audioSession && (resumeAudio || audioSession.activeKey === file.k);
   const online = sameAudio || isOnline(file);
   const hasAudio = online && k === 'audio';
-  const url = fileUrl(season, file);
-  const downloadUrl = fileUrl(season, file, { download: true });
+  const url = fileUrl(group, file);
+  const downloadUrl = fileUrl(group, file, { download: true });
   const subEl = $('#v-sub');
   if (subEl) subEl.textContent = `${kindLabel(k)} · ${fmtSize(file.s)} · ${parent || '/'}`;
   bind('#v-down', () => (location.href = downloadUrl));
@@ -1293,7 +1293,7 @@ async function openViewer(file, parent, restore = false, season = state.query.s,
   if (!restore) {
     writeUrl(false);
     const u = new URL(location.href);
-    u.searchParams.set('s', season);
+    u.searchParams.set('s', group);
     u.searchParams.set('f', joinPath(parent, file.n));
     history.pushState({ t2viewer: true }, '', u);
   }
@@ -1306,10 +1306,10 @@ async function openViewer(file, parent, restore = false, season = state.query.s,
   if (hasAudio) {
     body.innerHTML = '<div class="pad" role="status" data-vinyl-loading>正在打开黑胶播放器…</div>';
     if (sameAudio) {
-      Object.assign(audioSession, { file, parent, season });
+      Object.assign(audioSession, { file, parent, group });
     } else {
       stopAudio();
-      mountVinylPlayer(file, parent, season);
+      mountVinylPlayer(file, parent, group);
       $('#mini-expand').title = file.n;
     }
     audioSession.animateOnExpand = animateOpen;
@@ -1490,8 +1490,8 @@ function doShare(file) {
 
 function shareFolder(folderPath) {
   const folderId = nodeAt(folderPath)?.folderId;
-  const year = encodeURIComponent(state.query.s);
-  const path = folderId ? `/d/id/${year}/${encodeURIComponent(folderId)}` : `/d/${year}/${encodeURIComponent(folderPath)}`;
+  const group = encodeURIComponent(state.query.s);
+  const path = folderId ? `/d/id/${group}/${encodeURIComponent(folderId)}` : `/d/${group}/${encodeURIComponent(folderPath)}`;
   shareDialog({
     name: folderPath,
     url: `${apiBase() || location.origin}${path}`,
@@ -1540,7 +1540,7 @@ function wire() {
         openBeforeSearch = null;
         state.query.q = '';
         writeUrl(false);
-        renderAll(); // renderAll 里会把剪枝的批次子树还原（restoreSearch）
+        renderAll(); // renderAll 里会把剪枝的集合子树还原（restoreSearch）
         return;
       }
       state.query.q = next;
@@ -1582,7 +1582,7 @@ function wire() {
 
   bind('#fav-entry', () => go({ fav: '1' }));
 
-  // 品牌点击 = 回站点主页（选届），不是回上次的资料库
+  // 品牌点击 = 回站点主页（选分组），不是回上次的资料库
   bind('.t2-brand', (e) => {
     e.preventDefault();
     history.pushState({}, '', '/');
@@ -1592,8 +1592,8 @@ function wire() {
   bind('#v-close', closeViewerBack);
   bind('#mini-expand', () => {
     if (!audioSession) return;
-    const { file, parent, season } = audioSession;
-    openViewer(file, parent, false, season, true);
+    const { file, parent, group } = audioSession;
+    openViewer(file, parent, false, group, true);
   });
   bind('#mini-close', stopAudio);
   window.addEventListener('message', (e) => {
@@ -1628,11 +1628,11 @@ function wire() {
       enterSiteHome();
       return;
     }
-    if (!state.manifest || String(state.season?.id) !== state.query.s) {
+    if (!state.manifest || String(state.group?.id) !== state.query.s) {
       try {
-        await openSeason(state.query.s);
+        await openGroup(state.query.s);
       } catch (e) {
-        toast(`切换到 ${state.query.s} 届失败：${e.message || e}`, true);
+        toast(`切换到 ${state.query.s} 分组失败：${e.message || e}`, true);
         return;
       }
     }
@@ -1647,10 +1647,10 @@ async function renderAll() {
   const search = $('#q');
   // wire() 万一没跑到，search 可能是 null —— 别在这里再崩一次
   if (search && document.activeElement !== search) search.value = state.query.q;
-  renderSeasons(); // 顶部届别按钮的高亮（aria-current）也要跟着当前届走
+  renderGroups(); // 顶部分组按钮的高亮（aria-current）也要跟着当前分组走
   try {
     // 懒加载的路由分派：搜索走服务端搜索接口（剪枝结果合并进索引）；
-    // 文件/目录深链只要对应批次；批次找不到（旧链接、已改名）时各视图自己回首页，不再拉整份清单。
+    // 文件/目录深链只要对应集合；集合找不到（旧链接、已改名）时各视图自己回首页，不再拉整份清单。
     if (!state.query.q && state.manifest && state.manifest.searchMerged) restoreSearch();
     if (state.query.q) await ensureSearch(state.query.s, state.query.q);
     else if (state.query.f) {
@@ -1677,31 +1677,31 @@ async function diagnose() {
   const say = (k, v, bad) => lines.push(`${bad ? '✗' : '✓'} ${k}：${v}`);
   say('页面地址', location.href);
   say('数据服务', apiOriginLabel());
-  let seasons = null;
+  let groups = null;
   try {
-    const r = await fetch(`${apiBase()}/api/tree2/seasons`, { cache: 'no-cache', credentials: 'omit' });
-    say('GET /seasons', `HTTP ${r.status}`, !r.ok);
-    if (r.ok) seasons = await r.json();
+    const r = await fetch(`${apiBase()}/api/tree2/groups`, { cache: 'no-cache', credentials: 'omit' });
+    say('GET /groups', `HTTP ${r.status}`, !r.ok);
+    if (r.ok) groups = await r.json();
   } catch (e) {
-    say('GET /seasons', `请求失败 ${e.message}`, true);
+    say('GET /groups', `请求失败 ${e.message}`, true);
   }
-  if (seasons) say('届别', `${seasons.seasons?.length || 0} 个：${(seasons.seasons || []).map((s) => s.id).join(', ')}`);
-  // 检查最新一届的清单，别硬编码 2026——2027 届上线后硬编码就查了个空
-  const latest = seasons && seasons.seasons && seasons.seasons.length
-    ? String(seasons.seasons.map((s) => s.id).sort().pop())
+  if (groups) say('分组', `${groups.groups?.length || 0} 个：${(groups.groups || []).map((s) => s.id).join(', ')}`);
+  // 检查最新分组的清单，别硬编码具体 id——新分组上线后硬编码就查了个空
+  const latest = groups && groups.groups && groups.groups.length
+    ? String(groups.groups.map((s) => s.id).sort().pop())
     : '2026';
   try {
-    const r = await fetch(`${apiBase()}/api/tree2/seasons/${encodeURIComponent(latest)}`, { cache: 'no-cache', credentials: 'omit' });
-    say(`GET /seasons/${latest}`, `HTTP ${r.status}`, !r.ok);
+    const r = await fetch(`${apiBase()}/api/tree2/groups/${encodeURIComponent(latest)}`, { cache: 'no-cache', credentials: 'omit' });
+    say(`GET /groups/${latest}`, `HTTP ${r.status}`, !r.ok);
     if (r.ok) {
       const m = await r.json();
       say('清单', `${m.batches?.length} 批 / ${m.totals?.files} 文件`);
     }
   } catch (e) {
-    say(`GET /seasons/${latest}`, `请求失败 ${e.message}`, true);
+    say(`GET /groups/${latest}`, `请求失败 ${e.message}`, true);
   }
   say('state.manifest', state.manifest ? '已加载' : '空', !state.manifest);
-  say('当前届在线文件', `${state.manifest?.totals?.online ?? 0} 个（轻量索引）`);
+  say('当前分组在线文件', `${state.manifest?.totals?.online ?? 0} 个（轻量索引）`);
   say('#tree 内容', `${$('#tree')?.innerHTML.length ?? -1} 字符`, !$('#tree')?.innerHTML.length);
   say('#page 内容', `${$('#page')?.innerHTML.length ?? -1} 字符`, !$('#page')?.innerHTML.length);
   const main = $('#page');

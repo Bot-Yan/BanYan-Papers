@@ -22,10 +22,10 @@ function directory(manifest, path) {
   return folder;
 }
 
-// 移动目标：批次必须已存在；目标批次内缺失的末级子目录自动创建（与上传补目录行为一致）
+// 移动目标：集合必须已存在；目标集合内缺失的末级子目录自动创建（与上传补目录行为一致）
 function moveTarget(manifest, destination, moved, fold) {
   let batch = (manifest.batches || []).find(item => item.name === destination[0]);
-  if (!batch) throw new ArrangeError(404, '目标批次不存在，请刷新后重试或先创建批次');
+  if (!batch) throw new ArrangeError(404, '目标集合不存在，请刷新后重试或先创建集合');
   let folder = batch.tree;
   let created = 0;
   for (const name of destination.slice(1)) {
@@ -77,20 +77,20 @@ export function planArrangement(manifest, input) {
     incoming = [{ n: name, t: 'd', c: [] }];
     retained = children(output);
   } else if (action === 'move' && source.length === 1) {
-    // 整批并入：source 只有批次名时，把该批次的全部顶层条目搬进目标目录，然后移除原批次
+    // 整个并入：source 只有集合名时，把该集合的全部顶层条目搬进目标目录，然后移除原集合
     sourceBatch = (manifest.batches || []).find(batch => batch.name === source[0]);
-    if (!sourceBatch) throw new ArrangeError(404, '该批次已不存在，请刷新后重试');
+    if (!sourceBatch) throw new ArrangeError(404, '该集合已不存在，请刷新后重试');
     if (!validPath(destination)) throw new ArrangeError(400, '目标目录不合法');
-    if (kind !== 'd') throw new ArrangeError(400, '批次只能整体并入其他批次');
-    if (destination[0] === source[0]) throw new ArrangeError(400, '请选择其他批次；整批并入不能移回自身');
-    if (destination.length === 1) throw new ArrangeError(400, '请选择目标批次内的具体目录，或先在该批次里建一个目录');
+    if (kind !== 'd') throw new ArrangeError(400, '集合只能整体并入其他集合');
+    if (destination[0] === source[0]) throw new ArrangeError(400, '请选择其他集合；整个并入不能移回自身');
+    if (destination.length === 1) throw new ArrangeError(400, '请选择目标集合内的具体目录，或先在该集合里建一个目录');
     target = moveTarget(manifest, destination, { n: sourceBatch.name }, fold);
     targetBatch = target.batch;
     output = target.output;
     incoming = children(sourceBatch.tree);
     retained = target.retained;
-    if (!incoming.length) throw new ArrangeError(400, '这个批次是空的，没有可并入的内容');
-    // 整批并入要逐个检查同名冲突（moveTarget 只认单个条目）
+    if (!incoming.length) throw new ArrangeError(400, '这个集合是空的，没有可并入的内容');
+    // 整个并入要逐个检查同名冲突（moveTarget 只认单个条目）
     const mergeConflicts = [];
     const seen = new Set(retained.map(row => fold(row.n)));
     for (const row of incoming) {
@@ -117,7 +117,7 @@ export function planArrangement(manifest, input) {
       },
     };
   } else {
-    if (source.length < 2) throw new ArrangeError(400, '批次根目录不能解散或压平');
+    if (source.length < 2) throw new ArrangeError(400, '集合根目录不能解散或压平');
     origin = directory(manifest, source.slice(0, -1));
     const type = action === 'move' ? kind : 'd';
     if (type !== 'd' && type !== 'f') throw new ArrangeError(400, '资料类型不合法');
@@ -128,8 +128,8 @@ export function planArrangement(manifest, input) {
       if (samePath(destination, source.slice(0, -1)) || (type === 'd' && samePath(destination.slice(0, source.length), source))) {
         throw new ArrangeError(400, '请选择其他目录，文件夹不能移入自身或其子目录');
       }
-      // 批次内移动沿用原语义（目标目录必须已存在）；跨批次时目标批次必须已存在，
-      // 批次内缺失的末级目录自动创建（与上传补目录一致），不存在的批次不会被造出来。
+      // 集合内移动沿用原语义（目标目录必须已存在）；跨集合时目标集合必须已存在，
+      // 集合内缺失的末级目录自动创建（与上传补目录一致），不存在的集合不会被造出来。
       sourceBatch = (manifest.batches || []).find(batch => batch.name === source[0]);
       target = destination[0] === source[0]
         ? { batch: sourceBatch, output: directory(manifest, destination), retained: children(directory(manifest, destination)), conflicts: [], conflictCount: 0, foldersCreated: 0 }

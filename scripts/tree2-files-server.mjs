@@ -12,14 +12,14 @@
  *   node scripts/tree2-files-server.mjs --port 8787 --root . --allow-origin http://localhost:4321
  *
  * 接口（全部带 CORS，OPTIONS 预检直接放行）
- *   GET    /api/tree2/seasons                           届别索引（public/tree2/data/seasons.json）
- *   GET    /api/tree2/seasons/:year                     这一届的完整清单
- *   GET    /api/tree2/storage/:year                     这一届哪些存储键已有真实字节
- *   GET    /api/tree2/files/:year?k=<key>&n=<name>      读文件（支持 Range，图片/音频可拖动播放；
+ *   GET    /api/tree2/groups                           分组索引（public/tree2/data/groups.json）
+ *   GET    /api/tree2/groups/:group                     该分组的完整清单
+ *   GET    /api/tree2/storage/:group                     该分组哪些存储键已有真实字节
+ *   GET    /api/tree2/files/:group?k=<key>&n=<name>      读文件（支持 Range，图片/音频可拖动播放；
  *                                                       ?download=1 → Content-Disposition: attachment）
- *   GET    /api/tree2/files/:year?h=<sha256>            查内容是否已在库（秒传探测）
- *   PUT    /api/tree2/files/:year/part?k=<key>&i=0&n=3  上传第 i 片（每片 ≤ 8 MB，可乱序、可重传）
- *   POST   /api/tree2/files/:year/commit                合并分片 → 校验 sha256 → 落成 key；顺带写进清单
+ *   GET    /api/tree2/files/:group?h=<sha256>            查内容是否已在库（秒传探测）
+ *   PUT    /api/tree2/files/:group/part?k=<key>&i=0&n=3  上传第 i 片（每片 ≤ 8 MB，可乱序、可重传）
+ *   POST   /api/tree2/files/:group/commit                合并分片 → 校验 sha256 → 落成 key；顺带写进清单
  *   GET    /api/tree2/health                            自检
  *   GET    /s/<存储键>                                  分享落地页（确定性链接：同一文件同一地址）；
  *                                                       音频已注册黑胶页 → 302 到 /music/share/<id>
@@ -150,7 +150,7 @@ class HttpError extends Error {
   }
 }
 
-// 清单引用跨届共享对象，口令额度也跨届共享。最终入库、清单修改及口令写入共用队列。
+// 清单引用跨分组共享对象，口令额度也跨分组共享。最终入库、清单修改及口令写入共用队列。
 let libraryWrites = Promise.resolve();
 function writeLibrary(fn) {
   const run = libraryWrites.then(fn);
@@ -341,15 +341,15 @@ function safeKey(k) {
 
 const objPath = (key) => path.join(OBJECTS, safeKey(key));
 
-function safeYear(y) {
-  // 届别 id：历史上是四位年份；现在放宽为「字母/数字/CJK 开头的短 id」
-  //（如 2026高考），让高考真题这类合集能与届别平级。名字沿用 safeYear
+function safeGroup(y) {
+  // 分组 id：历史上是四位年份；现在放宽为「字母/数字/CJK 开头的短 id」
+  //（如任意字符串 id 均可），让这类合集能与普通分组平级。名字沿用 safeGroup
   //（调用点多，避免大面积改动）。id 在 URL 路径里是百分号编码的，先解码
   // 再校验；禁止 . / \ 与空白：id 会拼进清单文件名，不能留路径穿越的口子。
   let s = String(y || '').trim();
-  try { s = decodeURIComponent(s); } catch { throw new HttpError(400, '届别 id 不合法'); }
+  try { s = decodeURIComponent(s); } catch { throw new HttpError(400, '分组 id 不合法'); }
   s = s.trim();
-  if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(s)) throw new HttpError(400, '届别 id 不合法');
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(s)) throw new HttpError(400, '分组 id 不合法');
   return s;
 }
 
@@ -361,11 +361,11 @@ function safeYear(y) {
  */
 const manifestCache = new Map();
 
-async function manifestKeys(year) {
-  const hit = manifestCache.get(year);
+async function manifestKeys(group) {
+  const hit = manifestCache.get(group);
   if (hit && Date.now() - hit.at < 30000) return hit.keys;
   const keys = new Set();
-  const m = await readManifestFile(year).catch(() => null);
+  const m = await readManifestFile(group).catch(() => null);
   const walk = (node) => {
     for (const c of node.c || []) {
       if (c.t === 'd') walk(c);
@@ -373,7 +373,7 @@ async function manifestKeys(year) {
     }
   };
   for (const b of (m && m.batches) || []) walk(b.tree);
-  manifestCache.set(year, { keys, at: Date.now() });
+  manifestCache.set(group, { keys, at: Date.now() });
   return keys;
 }
 
@@ -402,8 +402,8 @@ function invalidateObjectKeys() {
   objKeysCache = { keys: null, at: 0 };
 }
 
-async function readManifestFile(year) {
-  return JSON.parse(await fsp.readFile(path.join(cfg.data, `${safeYear(year)}.json`), 'utf8'));
+async function readManifestFile(group) {
+  return JSON.parse(await fsp.readFile(path.join(cfg.data, `${safeGroup(group)}.json`), 'utf8'));
 }
 
 // ---- 清单树统计（唯一实现） ----
@@ -413,7 +413,7 @@ const countTreeFiles = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? co
 const countTreeDirs = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? countTreeDirs(c) + 1 : 0), 0);
 const sumTreeBytes = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? sumTreeBytes(c) : c.s || 0), 0);
 
-/** 写盘前统一重算：每个批次的 files/dirs/bytes + 全届 totals。 */
+/** 写盘前统一重算：每个集合的 files/dirs/bytes + 全部分组 totals。 */
 function recalcManifestStats(m) {
   for (const b of m.batches || []) {
     b.files = countTreeFiles(b.tree);
@@ -427,16 +427,16 @@ function recalcManifestStats(m) {
 
 // ---------------------------------------------------------------- 接口：清单
 
-route('GET', /^\/api\/tree2\/seasons$/, async (req, res) => {
+route('GET', /^\/api\/tree2\/groups$/, async (req, res) => {
   requireRead(req);
-  const raw = await fsp.readFile(path.join(cfg.data, 'seasons.json'), 'utf8').catch(() => '{"schema":"tree2/1","seasons":[]}');
+  const raw = await fsp.readFile(path.join(cfg.data, 'groups.json'), 'utf8').catch(() => '{"schema":"tree2/1","groups":[]}');
   json(res, 200, JSON.parse(raw), { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
-route('GET', /^\/api\/tree2\/seasons\/([^/]+)$/, async (req, res, [, year]) => {
+route('GET', /^\/api\/tree2\/groups\/([^/]+)$/, async (req, res, [, group]) => {
   requireRead(req);
-  const raw = await fsp.readFile(path.join(cfg.data, `${safeYear(year)}.json`), 'utf8').catch(() => null);
-  if (!raw) throw new HttpError(404, '这一届的清单还没生成');
+  const raw = await fsp.readFile(path.join(cfg.data, `${safeGroup(group)}.json`), 'utf8').catch(() => null);
+  if (!raw) throw new HttpError(404, '该分组的清单还没生成');
   // 清单只在增删文件时才变：给内容算 ETag，浏览器每次进站带着 If-None-Match 来验证，
   // 没变就 304 空响应——以前是每次全量重拉（gzip 后 ~87KB × 每次进站，9 天 243 MB）
   const etag = `"${createHash('sha1').update(raw).digest('hex').slice(0, 20)}"`;
@@ -446,7 +446,7 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)$/, async (req, res, [, year]) => {
     return res.end();
   }
   // 在线标记：有真实字节的文件节点带 o=1，前端拿节点就能判断能不能预览，
-  // 不必再拉一遍 /storage/:year 的全量键列表（那一份 gzip 后也有 16~53KB）。
+  // 不必再拉一遍 /storage/:group 的全量键列表（那一份 gzip 后也有 16~53KB）。
   // 对象集合只有随清单增删才变，所以标记与 ETag 一致，304 语义不受影响。
   const objects = await objectKeysCached();
   const manifest = JSON.parse(raw);
@@ -461,16 +461,16 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)$/, async (req, res, [, year]) => {
   res.end(JSON.stringify(manifest));
 });
 
-// 轻量届别索引：批次名单 + 计数 + 在线数 + 最近新增，不含整棵目录树。
-// 主页/左树首屏只拉这份（几 KB），点开哪个批次再拉哪个批次的子树；
+// 轻量分组索引：集合名单 + 计数 + 在线数 + 最近新增，不含整棵目录树。
+// 主页/左树首屏只拉这份（几 KB），点开哪个集合再拉哪个集合的子树；
 // 搜索/收藏/文件深链才回退到上面的整份清单。
 
-// ---------------------------------------------------------------- 批次完成度
+// ---------------------------------------------------------------- 集合完成度
 // 「全科齐」的判据（与 Console 侧一致，改这里就要同步改 src/scripts/tree2.ts）：
-//   福建卷：批次里出现过的每个学科都要「试卷 + 答案」配对（听力可选）
+//   福建卷：集合里出现过的每个学科都要「试卷 + 答案」配对（听力可选）
 //   省外卷：只看语文、数学、英语三科
-// 放在服务端算，index 接口直接返回 done：Console 打开面板时不必再拉整届清单
-// 遍历整棵树（那样每届要传 95KB+）。
+// 放在服务端算，index 接口直接返回 done：Console 打开面板时不必再拉整个分组清单
+// 遍历整棵树（那样每个分组要传 95KB+）。
 const T2_PAPER_WORDS = ['原卷', '试卷', '试题', '真卷', '题库'];
 const T2_ANSWER_WORDS = ['答案', '解析', '详解', '评分细则', '细则', '评分参考', '评分说明', '参考答案', '参考译文', '阅卷', '答题'];
 const T2_HARD_JUNK = ['答题卡', '彩卡', '细目表', '切线', '单词', '必看', '词汇整理', '参考学校', '考试信息', '名单', '成绩', '组卷建议', '语料'];
@@ -478,7 +478,7 @@ const T2_AUDIO_EXT = /\.(mp3|wav|m4a|aac|flac|ogg)$/i;
 const T2_DOC_EXT = /\.(pdf|doc|docx|wps|zip|rar|7z)$/i;
 const T2_STAGE_ORDER = 'ABCDEFGHZ';
 
-/** 批次根目录是否是省外卷（无字母前缀）。 */
+/** 集合根目录是否是省外卷（无字母前缀）。 */
 const t2IsProvincial = (name) => !T2_STAGE_ORDER.includes(String(name[0] || '').toUpperCase());
 
 /** 从文件名 + 祖先目录推断这一批里每个学科有没有试卷/答案。 */
@@ -494,7 +494,7 @@ function t2BatchDet(tree, batchName, extraSubjects = []) {
     }
   };
   walk(tree || {}, [], []);
-  // 仅 Z 批次把批次名当学科上下文（Z【英语】是真实学科标记）；
+  // 仅 Z 集合把集合名当学科上下文（Z【英语】是真实学科标记）；
   // extraSubjects 用于「子目录名本身就是学科」的结构（如 G2 省质检按「地理」「化学」分目录）。
   const batchSubjs = [...extraSubjects, ...(/^Z/.test(batchName) ? T2_SUBJECTS.filter((s) => batchName.includes(s)) : [])];
   for (const file of files) {
@@ -545,11 +545,11 @@ function t2BatchDone(tree, batchName, extraSubjects = []) {
   });
 }
 
-route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/index$/, async (req, res, [, year]) => {
+route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group]) => {
   requireRead(req);
-  year = safeYear(year);
-  const raw = await fsp.readFile(path.join(cfg.data, `${year}.json`), 'utf8').catch(() => null);
-  if (!raw) throw new HttpError(404, '这一届的清单还没生成');
+  group = safeGroup(group);
+  const raw = await fsp.readFile(path.join(cfg.data, `${group}.json`), 'utf8').catch(() => null);
+  if (!raw) throw new HttpError(404, '该分组的清单还没生成');
   const m = JSON.parse(raw);
   const objects = await objectKeysCached();
   const freshCutoff = Date.now() - 8 * 86400000;
@@ -582,24 +582,24 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/index$/, async (req, res, [, year
   recent.length = Math.min(recent.length, 60);
   const onlineTotal = batches.reduce((n, b) => n + b.online, 0);
   json(res, 200, {
-    schema: m.schema, year: m.year, title: m.title,
+    schema: m.schema, group: m.group, title: m.title,
     totals: { ...(m.totals || {}), online: onlineTotal },
     stages: m.stages, kinds: m.kinds, generatedAt: m.generatedAt,
     batches, recent,
   }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
-// 单个批次的子树：左树展开 / 目录页才拉（gzip 后中位 ~2KB，最大 ~11KB）。
-// 子树自带 ETag：只改了一个批次时，其它批次的 304 不受影响。
-// 第二段既可以是批次 folderId，也可以是批次名（早期数据没分配 folderId 也能用）。
-// 覆盖矩阵：一届所有批次的「学科 × 试卷/答案/听力」网格，一次返回。
-// 之前 Console 要逐个拉 /batches/:id（2026 届 53 个批次 ≈ 53 个请求、180KB），
-// 只为把这些信息压成一张布尔表；这里直接算好，单届压缩后仅几 KB。
-route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/matrix$/, async (req, res, [, year]) => {
+// 单个集合的子树：左树展开 / 目录页才拉（gzip 后中位 ~2KB，最大 ~11KB）。
+// 子树自带 ETag：只改了一个集合时，其它集合的 304 不受影响。
+// 第二段既可以是集合 folderId，也可以是集合名（早期数据没分配 folderId 也能用）。
+// 覆盖矩阵：一个分组所有集合的「学科 × 试卷/答案/听力」网格，一次返回。
+// 之前 Console 要逐个拉 /batches/:id（单个分组 53 个集合 ≈ 53 个请求、180KB），
+// 只为把这些信息压成一张布尔表；这里直接算好，单个分组压缩后仅几 KB。
+route('GET', /^\/api\/tree2\/groups\/([^/]+)\/matrix$/, async (req, res, [, group]) => {
   requireRead(req);
-  year = safeYear(year);
-  const raw = await fsp.readFile(path.join(cfg.data, `${year}.json`), 'utf8').catch(() => null);
-  if (!raw) throw new HttpError(404, '这一届的清单还没生成');
+  group = safeGroup(group);
+  const raw = await fsp.readFile(path.join(cfg.data, `${group}.json`), 'utf8').catch(() => null);
+  if (!raw) throw new HttpError(404, '该分组的清单还没生成');
   const m = JSON.parse(raw);
   const subjects = T2_SUBJECTS;
   // 一批里若用子目录分了好几场（如「浙江9场联考」「省质检10个地市卷」），
@@ -640,12 +640,12 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/matrix$/, async (req, res, [, yea
       : [];
     if (sceneDirs.length >= 2) {
       row.children = sceneDirs.map((sub) => {
-        // 子场次自带学科上下文的可能性低，批次名不带进来，避免把父名里的学科灌进每一场
+        // 子场次自带学科上下文的可能性低，集合名不带进来，避免把父名里的学科灌进每一场
         // 子目录名若直接是学科（「地理」「化学」），把它当学科上下文，
         // 否则子目录里那些不含学科名的文件（「答案（福州）.pdf」）会归属不到学科。
         const subCtx = T2_SUBJECTS.filter((name) => sub.n.includes(name));
         const childDet = t2BatchDet(sub, sub.n, subCtx);
-        // 子场次是批次内部的一场比赛，不套「省外卷只看语数英」的规则
+        // 子场次是集合内部的一场比赛，不套「省外卷只看语数英」的规则
         // （子目录叫「地理」时首字不是字母，会被误判成省外卷而永远不齐）。
         // 判据统一用「本场涉及的学科都要试卷+答案配对」。
         const childDone = childDet.size > 0
@@ -664,21 +664,21 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/matrix$/, async (req, res, [, yea
     }
     return row;
   });
-  json(res, 200, { schema: m.schema, year: m.year, subjects, rows }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+  json(res, 200, { schema: m.schema, group: m.group, subjects, rows }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
-route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/batches\/([^/]+)$/, async (req, res, [, year, rawId]) => {
+route('GET', /^\/api\/tree2\/groups\/([^/]+)\/batches\/([^/]+)$/, async (req, res, [, group, rawId]) => {
   requireRead(req);
-  year = safeYear(year);
+  group = safeGroup(group);
   let id = rawId;
   try { id = decodeURIComponent(rawId); } catch { /* 原样用 */ }
-  const m = await readManifestFile(year).catch((error) => {
-    if (error.code === 'ENOENT') throw new HttpError(404, '这一届的清单还没生成');
+  const m = await readManifestFile(group).catch((error) => {
+    if (error.code === 'ENOENT') throw new HttpError(404, '该分组的清单还没生成');
     throw error;
   });
   const batch = (m.batches || []).find((b) => (b.tree || {}).folderId === id)
     || (m.batches || []).find((b) => b.name === id);
-  if (!batch) throw new HttpError(404, '批次不存在或已移除');
+  if (!batch) throw new HttpError(404, '集合不存在或已移除');
   const objects = await objectKeysCached();
   const tree = batch.tree || {};
   const markBatchOnline = (n) => {
@@ -703,22 +703,22 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/batches\/([^/]+)$/, async (req, r
   res.end(JSON.stringify(body));
 });
 
-// 全局搜索：在服务端按「文件名 / 路径拼音链」匹配，返回剪枝后的批次子树。
+// 全局搜索：在服务端按「文件名 / 路径拼音链」匹配，返回剪枝后的集合子树。
 // 前端把剪枝子树合并进当前索引即可渲染，不再回退整份清单。q 为空 => 400。
-route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, year], url) => {
+route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, group], url) => {
   requireRead(req);
-  const id = safeYear(year);
+  const id = safeGroup(group);
   const q = (url.searchParams.get('q') || '').trim().toLowerCase();
   if (!q) throw new HttpError(400, '搜索词不能为空');
   const m = await readManifestFile(id).catch((error) => {
-    if (error.code === 'ENOENT') throw new HttpError(404, '这一届的清单还没生成');
+    if (error.code === 'ENOENT') throw new HttpError(404, '该分组的清单还没生成');
     throw error;
   });
   const objects = await objectKeysCached();
   const batches = [];
   let total = 0;
   for (const b of m.batches || []) {
-    // 返回值与「批次懒加载」接口同构（减掉 root 里的 s/m 字段），前端合并渲染零适配
+    // 返回值与「集合懒加载」接口同构（减掉 root 里的 s/m 字段），前端合并渲染零适配
     const walk = (n, pathPy) => {
       const here = pathPy + (n.p || '');
       const out = { n: n.n, t: n.t, folderId: n.folderId, p: n.p || '', c: [] };
@@ -740,11 +740,11 @@ route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, year], url) 
     const tree = walk(root, '');
     if (tree.c.length) batches.push({ name: b.name, stage: b.stage, type: b.type, date: b.date, files: tree.c.length, folderId: root.folderId, tree });
   }
-  json(res, 200, { year: id, q, total, batches }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+  json(res, 200, { group: id, q, total, batches }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
 // 收藏夹反查：收藏只存内容 key（本浏览器 localStorage），打开收藏夹时前端把 key 批量发来，
-// 服务端扫各届清单换回文件元数据——省掉此前「每届拉一份整清单」（30~100KB × 届数）。
+// 服务端扫各分组清单换回文件元数据——省掉此前「每个分组拉一份整清单」（30~100KB × 分组数）。
 route('POST', /^\/api\/tree2\/favorites$/, async (req, res) => {
   requireRead(req);
   let body;
@@ -754,7 +754,7 @@ route('POST', /^\/api\/tree2\/favorites$/, async (req, res) => {
   if (!wanted.size) throw new HttpError(400, 'keys 不能为空');
   if (wanted.size > 500) throw new HttpError(400, '收藏太多了（上限 500）');
   const objects = await objectKeysCached();
-  const files = (await fsp.readdir(cfg.data).catch(() => [])).filter((x) => x.endsWith('.json') && x !== 'seasons.json');
+  const files = (await fsp.readdir(cfg.data).catch(() => [])).filter((x) => x.endsWith('.json') && x !== 'groups.json');
   const found = [];
   const matched = new Set();
   for (const f of files) {
@@ -768,7 +768,7 @@ route('POST', /^\/api\/tree2\/favorites$/, async (req, res) => {
           else if (wanted.has(c.k)) {
             // 同一内容多个文件名（重命名/重复卷）都列出来，与旧前端行为一致
             matched.add(c.k);
-            found.push({ year: id, path: pathStr, n: c.n, s: c.s || 0, h: c.h, k: c.k, e: c.e || '', w: c.w || '', o: objects.has(c.k) ? 1 : 0 });
+            found.push({ group: id, path: pathStr, n: c.n, s: c.s || 0, h: c.h, k: c.k, e: c.e || '', w: c.w || '', o: objects.has(c.k) ? 1 : 0 });
           }
         }
       };
@@ -779,15 +779,15 @@ route('POST', /^\/api\/tree2\/favorites$/, async (req, res) => {
   json(res, 200, { found, missing }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
-route('GET', /^\/api\/tree2\/storage\/([^/]+)$/, async (req, res, [, year]) => {
+route('GET', /^\/api\/tree2\/storage\/([^/]+)$/, async (req, res, [, group]) => {
   requireRead(req);
-  year = safeYear(year);
-  // 只报这一届清单里、且字节真的在盘上的键——对象库是全届共用的内容寻址存储，
-  // 直接 readdir 会把别的届的文件也算进来，主页的「可预览」数就串了
+  group = safeGroup(group);
+  // 只报该分组清单里、且字节真的在盘上的键——对象库是全部分组共用的内容寻址存储，
+  // 直接 readdir 会把别的分组的文件也算进来，主页的「可预览」数就串了
   const objects = await objectKeys();
-  const known = await manifestKeys(year);
+  const known = await manifestKeys(group);
   const keys = [...known].filter((k) => objects.has(k));
-  json(res, 200, { year, enabled: true, source: 'local', count: keys.length, keys }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+  json(res, 200, { group, enabled: true, source: 'local', count: keys.length, keys }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
 // 黑胶页直达 id：库内点音频预览时前端先问这个接口；share-map 有映射就整页跳
@@ -808,9 +808,9 @@ route('GET', /^\/api\/tree2\/nd-share$/, async (req, res, m, url) => {
 
 // ---------------------------------------------------------------- 接口：秒传探测 / 读文件
 
-route('GET', /^\/api\/tree2\/files\/([^/]+)$/, async (req, res, [, year], url) => {
+route('GET', /^\/api\/tree2\/files\/([^/]+)$/, async (req, res, [, group], url) => {
   requireRead(req);
-  year = safeYear(year);
+  group = safeGroup(group);
   const sha = String(url.searchParams.get('h') || '').toLowerCase();
 
   // ① 秒传探测：内容哈希 → 文件是否已在库
@@ -825,7 +825,7 @@ route('GET', /^\/api\/tree2\/files\/([^/]+)$/, async (req, res, [, year], url) =
       });
       return json(res, 200, { exists: Boolean(stat?.isFile()), key: stat?.isFile() ? key : null });
     }
-    const known = await manifestKeys(year);
+    const known = await manifestKeys(group);
     const objects = await objectKeysCached();
     const hit = [...known].find((k) => k.includes(`/${sha}`)) || [...objects].find((k) => k.includes(`/${sha}`));
     return json(res, 200, { exists: Boolean(hit) && objects.has(hit), key: hit || null });
@@ -970,8 +970,8 @@ const SHARE_ICONS = {
 const shareIcon = kind => `<svg class="share-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${SHARE_ICONS[kind]}</svg>`;
 const shareBrandLink = `<a class="brand" href="/">${shareIcon('home')}备考资料导航</a>`;
 const shareBrand = `<header class="t2-theme-header">${shareBrandLink}${themeToggle}</header>`;
-function shareCloseLink(sourceFolder, season, className) {
-  const href = sourceFolder || `/?s=${encodeURIComponent(season)}`;
+function shareCloseLink(sourceFolder, group, className) {
+  const href = sourceFolder || `/?s=${encodeURIComponent(group)}`;
   const label = sourceFolder ? '关闭预览并返回文件夹' : '关闭预览并返回资料库';
   return `<a class="${className}" href="${escHtml(href)}" aria-label="${label}" title="${label}">${shareIcon('close')}</a>`;
 }
@@ -1069,7 +1069,7 @@ ${SHARE_PAGE_THEME}<style>${SHARE_PAGE_CSS}</style></head><body><main>
 <a class="down" href="/">${shareIcon('home')}返回资料库</a></div>${shareFooter}
 </main></body></html>`;
 
-/** key → {name, season}：从各届清单反查显示名（落地页标题/下载文件名用）。
+/** key → {name, group}：从各分组清单反查显示名（落地页标题/下载文件名用）。
  *  缓存按清单文件 mtime 指纹失效——发布覆盖清单后下一次调用立即可见，不再有 30 秒旧数据窗口。 */
 const keyMetaCache = new Map();
 async function keyMetaMap() {
@@ -1083,15 +1083,15 @@ async function keyMetaMap() {
   const hit = keyMetaCache.get('all');
   if (hit && hit.sig === sig) return hit.map;
   const map = new Map();
-  for (const f of files.filter((x) => x !== 'seasons.json')) {
-    // 非年份 id（如 2026高考.json）整名就是届别，不能用 slice(0,4) 截断——曾把高考合集的文件全部漏掉
-    const year = f.replace(/\.json$/, '');
-    const m = await readManifestFile(year).catch(() => null);
+  for (const f of files.filter((x) => x !== 'groups.json')) {
+    // 非年份 id（如 2026高考.json）整名就是分组，不能用 slice(0,4) 截断——否则会把这类分组的文件全部漏掉
+    const group = f.replace(/\.json$/, '');
+    const m = await readManifestFile(group).catch(() => null);
     if (!m) continue;
     const walk = (n) => {
       for (const c of n.c || []) {
         if (c.t === 'd') walk(c);
-        else if (c.k) map.set(c.k, { name: c.n, season: year });
+        else if (c.k) map.set(c.k, { name: c.n, group: group });
       }
     };
     for (const b of m.batches || []) walk(b.tree);
@@ -1109,8 +1109,8 @@ function shareSourceFolder(shareUrl) {
 }
 
 /** 文件分享页：按类型加载站内预览，并提供单独的下载入口。 */
-function sendShareLanding(req, res, { key, name, ext, size, dateLabel, season, visitsLabel = '', audioPending = false }) {
-  const filesUrl = `/api/tree2/files/${encodeURIComponent(season)}?k=${encodeURIComponent(key)}&n=${encodeURIComponent(name)}`;
+function sendShareLanding(req, res, { key, name, ext, size, dateLabel, group, visitsLabel = '', audioPending = false }) {
+  const filesUrl = `/api/tree2/files/${encodeURIComponent(group)}?k=${encodeURIComponent(key)}&n=${encodeURIComponent(name)}`;
   const sourceFolder = shareSourceFolder(new URL(req.url, 'http://tree2.local'));
   const isWord = SHARE_WORD.has(ext);
   // 客户端渲染类预览共用的净化器 + 容器
@@ -1233,7 +1233,7 @@ function sendShareLanding(req, res, { key, name, ext, size, dateLabel, season, v
 <title>${escHtml(name)} · 文件分享</title>
  ${SHARE_PAGE_THEME}<style>${SHARE_PAGE_CSS}</style></head><body><main${isWord ? ' class="word-share"' : ''}>
 <div class="card">
-<header class="t2-theme-header share-file-header">${shareBrandLink}${shareCloseLink(sourceFolder, season, 'share-close')}</header>
+<header class="t2-theme-header share-file-header">${shareBrandLink}${shareCloseLink(sourceFolder, group, 'share-close')}</header>
 <p class="kind">${shareIcon(shareFileIcon(ext))}${escHtml(kindLabelOf(ext))} · 文件分享</p>
 <h1>${escHtml(name)}</h1>
 <div class="share-file-actions">
@@ -1259,11 +1259,11 @@ ${shareFooter}
   res.end(html);
 }
 
-/** 清单里最新的届别年份（分享落地页对不在清单里的键兜底用，别硬编码 2026）。 */
-async function latestManifestYear() {
+/** 清单里最新的分组年份（分享落地页对不在清单里的键兜底用，别硬编码 2026）。 */
+async function latestManifestGroup() {
   const files = await fsp.readdir(cfg.data).catch(() => []);
-  const years = files.filter((f) => f.endsWith('.json') && f !== 'seasons.json').map((f) => f.replace(/\.json$/, '')).sort();
-  return years[years.length - 1] || '';
+  const groups = files.filter((f) => f.endsWith('.json') && f !== 'groups.json').map((f) => f.replace(/\.json$/, '')).sort();
+  return groups[groups.length - 1] || '';
 }
 
 const musicShareUrl = (config, id, key) =>
@@ -1271,7 +1271,7 @@ const musicShareUrl = (config, id, key) =>
 
 // Navidrome 0.64.2 (10114574) 的分享页运行时，与 /music/share/ 使用同一份资源。
 const VINYL_ASSETS = '/music/share/assets';
-const vinylPath = (year, key) => `/api/tree2/vinyl/${year}/${path.basename(key)}`;
+const vinylPath = (group, key) => `/api/tree2/vinyl/${group}/${path.basename(key)}`;
 const vinylTrack = '([0-9a-f]{64}\\.(?:mp3|wav|m4a|ogg|flac|aac))';
 const vinylKey = track => `${track.slice(0, 2)}/${track}`;
 const scriptJson = value => JSON.stringify(JSON.stringify(value)).replaceAll('<', '\\u003c');
@@ -1279,7 +1279,7 @@ const scriptJson = value => JSON.stringify(JSON.stringify(value)).replaceAll('<'
 route('GET', /^\/api\/tree2\/vinyl\/playlist\.js$/, (req, res) =>
   serveStatic(req, res, '/tree2/music-playlist.js'));
 
-route('GET', new RegExp(`^/api/tree2/vinyl/([^/]+)/${vinylTrack}$`), async (req, res, [, year, track], url) => {
+route('GET', new RegExp(`^/api/tree2/vinyl/([^/]+)/${vinylTrack}$`), async (req, res, [, group, track], url) => {
   requireRead(req);
   const key = vinylKey(track);
   const stat = await fsp.stat(objPath(key)).catch(error => {
@@ -1298,7 +1298,7 @@ route('GET', new RegExp(`^/api/tree2/vinyl/([^/]+)/${vinylTrack}$`), async (req,
     defaultUIVolume: 100,
     enableCoverAnimation: true,
     uiCoverArtSize: 300,
-    baseURL: `/api/tree2/vinyl/${year}`,
+    baseURL: `/api/tree2/vinyl/${group}`,
     shareURL: '',
     auth: { isAdmin: false },
   };
@@ -1314,7 +1314,7 @@ ${SHARE_PAGE_THEME}
 <script defer src="/music-custom.js?v=20261116-playlist-share-preview"></script>
 <script type="module" src="${VINYL_ASSETS}/index-7wbOXZOY.js"></script>
 </head><body${standalone ? ' data-file-preview' : ''}><div id="root"></div>
-${standalone ? `<div class="t2-nd-top">${shareCloseLink(sourceFolder, year, 't2-nd-back t2-nd-close')}</div>` : ''}</body></html>`;
+${standalone ? `<div class="t2-nd-top">${shareCloseLink(sourceFolder, group, 't2-nd-back t2-nd-close')}</div>` : ''}</body></html>`;
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -1332,8 +1332,8 @@ route('GET', new RegExp(`^/api/tree2/vinyl/([^/]+)/share/(s|d|img)/${vinylTrack}
   return servePreviewBytes(req, res, key, name, { download: type === 'd' });
 });
 
-function redirectVinyl(req, res, year, key, sourceFolder) {
-  const destination = vinylPath(year, key) + (sourceFolder ? `?from=${encodeURIComponent(sourceFolder)}` : '');
+function redirectVinyl(req, res, group, key, sourceFolder) {
+  const destination = vinylPath(group, key) + (sourceFolder ? `?from=${encodeURIComponent(sourceFolder)}` : '');
   res.writeHead(302, { ...cors(req), Location: destination, 'Cache-Control': 'no-store' });
   res.end();
 }
@@ -1367,7 +1367,7 @@ route('GET', /^\/s\/([0-9a-z]{4})$/, async (req, res, [, code], url) => {
     name: check.entry.name || path.basename(key),
     ext,
     size: st.size,
-    season: check.entry.season || (await latestManifestYear()) || '2026',
+    group: check.entry.group || (await latestManifestGroup()) || '2026',
     dateLabel: st.mtime.toISOString().slice(0, 10),
   });
 });
@@ -1383,11 +1383,11 @@ route('GET', /^\/s\/([0-9a-f]{2}\/[0-9a-f]{64}(?:\.[a-z0-9]{1,8})?)$/, async (re
   const ext = path.extname(key).toLowerCase();
   const meta = (await keyMetaMap()).get(key);
   const name = (meta && meta.name) || path.basename(key);
-  const season = (meta && meta.season) || (await latestManifestYear()) || '2026';
+  const group = (meta && meta.group) || (await latestManifestGroup()) || '2026';
 
   if (AUDIO_EXT.has(ext)) {
     const sourceFolder = shareSourceFolder(url);
-    if (!cfg.privateRead && key === vinylKey(path.basename(key))) return redirectVinyl(req, res, season, key, sourceFolder);
+    if (!cfg.privateRead && key === vinylKey(path.basename(key))) return redirectVinyl(req, res, group, key, sourceFolder);
     const sha = path.basename(key, ext);
     const am = (await readJsonCached(ND_MAP_FILE, 'map', 'mapMtime')) || {};
     const sm = (await readJsonCached(ND_SHARE_FILE, 'shares', 'sharesMtime')) || {};
@@ -1402,7 +1402,7 @@ route('GET', /^\/s\/([0-9a-f]{2}\/[0-9a-f]{64}(?:\.[a-z0-9]{1,8})?)$/, async (re
     name,
     ext,
     size: st.size,
-    season,
+    group,
     dateLabel: st.mtime.toISOString().slice(0, 10),
   });
 });
@@ -1416,8 +1416,8 @@ route('GET', /^\/s\/([A-Za-z0-9]{4,64})$/, async (req, res, [, id]) => {
   }
   mutateShares(async (list) => list.map((s) => (s.id === entry.id ? { ...s, visits: (s.visits || 0) + 1 } : s))).catch(() => {});
   if (!cfg.privateRead && AUDIO_EXT.has(path.extname(entry.key || '')) && entry.key === vinylKey(path.basename(entry.key))) {
-    const year = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(entry.season) ? entry.season : (await latestManifestYear()) || '2026';
-    return redirectVinyl(req, res, year, safeKey(entry.key));
+    const group = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(entry.group) ? entry.group : (await latestManifestGroup()) || '2026';
+    return redirectVinyl(req, res, group, safeKey(entry.key));
   }
   // 音频：优先使用注册表里的黑胶页映射，否则走落地页。
   const nd = (await readJsonCached(SHARE_ND_FILE, 'shareNd', 'shareNdMtime')) || {};
@@ -1433,7 +1433,7 @@ route('GET', /^\/s\/([A-Za-z0-9]{4,64})$/, async (req, res, [, id]) => {
     name: entry.name,
     ext: entry.ext,
     size: entry.size,
-    season: entry.season,
+    group: entry.group,
     dateLabel: String(entry.createdAt || '').slice(0, 10),
     visitsLabel: ` · 已被查看 ${Number(entry.visits) + 1} 次`,
   });
@@ -1443,32 +1443,32 @@ route('GET', /^\/s\/([A-Za-z0-9]{4,64})$/, async (req, res, [, id]) => {
 const countNodeFiles = countTreeFiles;
 const sumNodeBytes = sumTreeBytes;
 const encodedFolderPath = segs => segs.map(s => encodeURIComponent(s)).join('/');
-const folderIdLink = (year, id) => `/d/id/${year}/${id}`;
-const folderLink = (year, node, segs) => isFolderId(node?.folderId)
-  ? folderIdLink(year, node.folderId)
-  : `/d/${year}/${encodedFolderPath(segs)}`;
+const folderIdLink = (group, id) => `/d/id/${group}/${id}`;
+const folderLink = (group, node, segs) => isFolderId(node?.folderId)
+  ? folderIdLink(group, node.folderId)
+  : `/d/${group}/${encodedFolderPath(segs)}`;
 
-function sendFolderLanding(req, res, { year, segs, node, batch, ancestors = [] }) {
-  const zipUrl = `/api/tree2/zip/${year}/${encodedFolderPath(segs)}`;
-  const previewFrom = encodeURIComponent(folderLink(year, node, segs));
+function sendFolderLanding(req, res, { group, segs, node, batch, ancestors = [] }) {
+  const zipUrl = `/api/tree2/zip/${group}/${encodedFolderPath(segs)}`;
+  const previewFrom = encodeURIComponent(folderLink(group, node, segs));
   const dirs = (node.c || []).filter((c) => c.t === 'd');
   const files = (node.c || []).filter((c) => c.t === 'f');
 
   // 面包屑：每一段都能点回上一层
   const crumb = segs
-    .map((s, i) => (i === segs.length - 1 ? escHtml(s) : `<a href="${escHtml(folderLink(year, ancestors[i], segs.slice(0, i + 1)))}">${escHtml(s)}</a>`))
+    .map((s, i) => (i === segs.length - 1 ? escHtml(s) : `<a href="${escHtml(folderLink(group, ancestors[i], segs.slice(0, i + 1)))}">${escHtml(s)}</a>`))
     .join(` ${shareIcon('chevron')} `);
 
   const rows = [
     ...dirs.map((d) => {
-      const link = escHtml(folderLink(year, d, [...segs, d.n]));
+      const link = escHtml(folderLink(group, d, [...segs, d.n]));
       const nFiles = countNodeFiles(d);
       return `<li><span class="ico">${shareIcon('folder')}</span><span class="f-name"><a href="${link}">${escHtml(d.n)}</a></span>` +
         `<span class="f-size">${nFiles} 个文件</span><span class="f-act"><a href="${link}">${shareIcon('open')}打开</a></span></li>`;
     }),
     ...files.map((f) => {
       const key = typeof f.k === 'string' ? f.k : '';
-      const filesUrl = `/api/tree2/files/${encodeURIComponent(year)}?k=${encodeURIComponent(key)}&n=${encodeURIComponent(f.n)}`;
+      const filesUrl = `/api/tree2/files/${encodeURIComponent(group)}?k=${encodeURIComponent(key)}&n=${encodeURIComponent(f.n)}`;
       const ext = path.extname(key || f.n).toLowerCase();
       const previewUrl = `/s/${key.split('/').map(encodeURIComponent).join('/')}?from=${previewFrom}`;
       const safeName = escHtml(f.n);
@@ -1491,7 +1491,7 @@ ${SHARE_PAGE_THEME}<style>${SHARE_PAGE_CSS}</style></head><body><main>
 <div class="card">
 ${shareBrand}
 <p class="crumb"><a href="/">资料库</a> ${shareIcon('chevron')} ${crumb}</p>
-<p class="kind">${shareIcon('folder')}文件夹分享 · ${escHtml(year)} 届${batchMeta}</p>
+<p class="kind">${shareIcon('folder')}文件夹分享 · ${escHtml(group)}${batchMeta}</p>
 <h1>${escHtml(segs[segs.length - 1])}</h1>
 <p class="meta">${countNodeFiles(node)} 个文件${dirs.length ? ` · ${dirs.length} 个子文件夹` : ''} · 共 ${total}</p>
 <a class="down" href="${escHtml(zipUrl)}">${shareIcon('archive')}打包下载全部（zip）</a>
@@ -1504,12 +1504,12 @@ ${shareFooter}
   res.end(html);
 }
 
-function sendMissingFolder(req, res, year, removed) {
+function sendMissingFolder(req, res, group, removed) {
   res.writeHead(removed ? 410 : 404, { ...cors(req), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   if (!removed) return res.end(SHARE_404_HTML);
   const parent = removed.parent;
   const next = parent
-    ? `<a class="down" href="${escHtml(folderLink(year, parent.node, parent.segs))}">${shareIcon('up')}打开上级目录</a>`
+    ? `<a class="down" href="${escHtml(folderLink(group, parent.node, parent.segs))}">${shareIcon('up')}打开上级目录</a>`
     : `<a class="down" href="/">${shareIcon('home')}返回资料库</a>`;
   res.end(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>原目录已移除</title>
@@ -1517,24 +1517,24 @@ ${SHARE_PAGE_THEME}<style>${SHARE_PAGE_CSS}</style></head><body><main><div class
 <div class="empty-share">${shareIcon('warning')}</div><h1>原目录已移除</h1>${next}</div>${shareFooter}</main></body></html>`);
 }
 
-route('GET', /^\/d\/id\/([^/]+)\/([^/]+)$/, async (req, res, [, year, id]) => {
+route('GET', /^\/d\/id\/([^/]+)\/([^/]+)$/, async (req, res, [, group, id]) => {
   requireRead(req);
-  year = safeYear(year); // 解码 + 校验（此前这条路由没校验年份段）
-  if (!isFolderId(id)) return sendMissingFolder(req, res, year);
-  const manifest = await readManifestFile(year).catch(error => {
+  group = safeGroup(group); // 解码 + 校验（此前这条路由没校验年份段）
+  if (!isFolderId(id)) return sendMissingFolder(req, res, group);
+  const manifest = await readManifestFile(group).catch(error => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (!manifest) return sendMissingFolder(req, res, year);
+  if (!manifest) return sendMissingFolder(req, res, group);
   const current = folderIndex(manifest);
   const found = current.get(id);
-  if (!found) return sendMissingFolder(req, res, year, removedFolder(manifest, id, current));
-  return sendFolderLanding(req, res, { year, ...found });
+  if (!found) return sendMissingFolder(req, res, group, removedFolder(manifest, id, current));
+  return sendFolderLanding(req, res, { group, ...found });
 });
 
 route('GET', /^\/d\/([^/]+)\/(.+)$/, async (req, res, m) => {
   requireRead(req);
-  const year = safeYear(m[1]);
+  const group = safeGroup(m[1]);
   let segs;
   try {
     segs = decodeURIComponent(m[2]).split('/').map((s) => s.trim()).filter(Boolean);
@@ -1542,20 +1542,20 @@ route('GET', /^\/d\/([^/]+)\/(.+)$/, async (req, res, m) => {
     throw new HttpError(400, '路径不合法');
   }
   if (!segs.length || segs.some(s => s === '.' || s === '..' || s.includes('\\'))) {
-    return sendMissingFolder(req, res, year);
+    return sendMissingFolder(req, res, group);
   }
-  const manifest = await readManifestFile(year).catch(error => {
+  const manifest = await readManifestFile(group).catch(error => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (!manifest) return sendMissingFolder(req, res, year);
+  if (!manifest) return sendMissingFolder(req, res, group);
   const historicalId = historicalFolderId(manifest, segs);
   if (historicalId) {
-    res.writeHead(302, { ...cors(req), Location: folderIdLink(year, historicalId), 'Cache-Control': 'no-store' });
+    res.writeHead(302, { ...cors(req), Location: folderIdLink(group, historicalId), 'Cache-Control': 'no-store' });
     return res.end();
   }
   const found = findManifestFolder(manifest, segs);
-  return found ? sendFolderLanding(req, res, { year, segs, ...found }) : sendMissingFolder(req, res, year);
+  return found ? sendFolderLanding(req, res, { group, segs, ...found }) : sendMissingFolder(req, res, group);
 });
 
 // ---------------- 文件夹打包下载（STORE zip，零依赖流式） ----------------
@@ -1615,14 +1615,14 @@ function findManifestFolder(manifest, segs) {
 
 route('GET', /^\/api\/tree2\/zip\/([^/]+)\/(.+)$/, async (req, res, m) => {
   requireRead(req);
-  const year = safeYear(m[1]);
+  const group = safeGroup(m[1]);
   let segs;
   try {
     segs = decodeURIComponent(m[2]).split('/').map((s) => s.trim()).filter(Boolean);
   } catch {
     throw new HttpError(400, '路径不合法');
   }
-  const found = findManifestFolder(await readManifestFile(year).catch(() => null), segs);
+  const found = findManifestFolder(await readManifestFile(group).catch(() => null), segs);
   if (!found) throw new HttpError(404, '文件夹不存在或已移除');
   const { node, batch } = found;
 
@@ -1658,7 +1658,7 @@ route('GET', /^\/api\/tree2\/zip\/([^/]+)\/(.+)$/, async (req, res, m) => {
   }
   const zipTotal = dataOffset + centralSize;
   const { time: dosT, date: dosD } = zipDosTime(new Date());
-  const zipName = `${year}-${segs[segs.length - 1]}.zip`;
+  const zipName = `${group}-${segs[segs.length - 1]}.zip`;
 
   res.writeHead(200, {
     ...cors(req),
@@ -1763,15 +1763,15 @@ route('GET', /^\/api\/tree2\/stats$/, async (req, res) => {
   const rows = [];
   for (const [k, v] of statsMem) {
     const meta = keyMeta.get(k);
-    rows.push({ key: k, name: (meta && meta.name) || k, season: (meta && meta.season) || '', downloads: v.dl, visits: v.pv });
+    rows.push({ key: k, name: (meta && meta.name) || k, group: (meta && meta.group) || '', downloads: v.dl, visits: v.pv });
   }
   rows.sort((a, b) => b.downloads * 1e9 + b.visits - (a.downloads * 1e9 + a.visits));
   json(res, 200, { rows: rows.slice(0, 50) });
 });
 
 // ---------------- 对象回收（remove 与 WebDAV DELETE 共用） ----------------
-// 引用面：所有届的清单（^\d{4}\.json$，调用方已先写盘，当前届不含被移除的条目，
-// 其余届可能有同内容去重条目）+ audio-map / share-map / shares（键为裸 sha256）。
+// 引用面：所有分组的清单（^\d{4}\.json$，调用方已先写盘，当前分组不含被移除的条目，
+// 其余分组可能有同内容去重条目）+ audio-map / share-map / shares（键为裸 sha256）。
 // 用原文包含做保守判断：宁可少删，不可误删还在用的对象。
 // uplog 只是历史日志，不算引用；preview-cache 不归本服务管，不动。
 async function collectGarbage(keys) {
@@ -1780,7 +1780,7 @@ async function collectGarbage(keys) {
   if (!list.length) return deleted;
   const refChunks = [];
   try {
-    for (const f of (await fsp.readdir(cfg.data)).filter((f) => f.endsWith('.json') && f !== 'seasons.json')) {
+    for (const f of (await fsp.readdir(cfg.data)).filter((f) => f.endsWith('.json') && f !== 'groups.json')) {
       refChunks.push(await fsp.readFile(path.join(cfg.data, f), 'utf8'));
     }
     for (const f of [ND_MAP_FILE, ND_SHARE_FILE, SHARES_FILE]) {
@@ -1808,23 +1808,23 @@ async function collectGarbage(keys) {
 }
 
 // ---------------- 删除/下架（管理，要口令） ----------------
-// 从清单移除批次/子目录/单个文件；对象本体保留在 objects/（内容寻址，可能被别的键引用）
+// 从清单移除集合/子目录/单个文件；对象本体保留在 objects/（内容寻址，可能被别的键引用）
 route('POST', /^\/api\/tree2\/remove$/, async (req, res) => {
   requireWrite(req);
   const body = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
-  const year = safeYear(body.year);
+  const group = safeGroup(body.group);
   const folder = String(body.path || '').replace(/^\/+|\/+$/g, '');
   const name = body.name ? String(body.name).split(/[\\/]/).pop() : '';
   const segs = folder.split('/').filter(Boolean);
   if (!segs.length) throw new HttpError(400, 'path 不合法');
 
   return writeLibrary(async () => {
-    const file = path.join(cfg.data, `${year}.json`);
+    const file = path.join(cfg.data, `${group}.json`);
     const raw = await fsp.readFile(file, 'utf8').catch(() => null);
     if (!raw) throw new HttpError(404, '清单不存在');
     const manifest = JSON.parse(raw);
     const batch = (manifest.batches || []).find((b) => b.name === segs[0]);
-    if (!batch) throw new HttpError(404, '批次不存在');
+    if (!batch) throw new HttpError(404, '集合不存在');
 
     if (!name) assignFolderIds(manifest);
     const before = name ? null : folderIndex(manifest);
@@ -1872,7 +1872,7 @@ route('POST', /^\/api\/tree2\/remove$/, async (req, res) => {
     recalcManifestStats(manifest);
 
     await writeJsonAtomic(file, manifest);
-    manifestCache.delete(year);
+    manifestCache.delete(group);
     // —— 垃圾回收：被移除的存储键若已无引用，连对象本体一起删 ——
     const deletedObjects = removedKeys.length ? await collectGarbage(removedKeys) : [];
     // 删除事件也要写进 uplog，和改名对称：清单是从本地目录全量重扫派生的，
@@ -1880,7 +1880,7 @@ route('POST', /^\/api\/tree2\/remove$/, async (req, res) => {
     // tree2-publish 开头读到这条就把本地对应文件移进下架回收区，重扫自然没有它。
     await appendUplog({
       type: 'remove',
-      season: year,
+      group: group,
       kind: name ? 'file' : segs.length > 1 ? 'dir' : 'batch',
       path: name ? `${segs.join('/')}/${name}` : segs.join('/'),
       files: removedFiles,
@@ -1893,15 +1893,15 @@ route('POST', /^\/api\/tree2\/remove$/, async (req, res) => {
 });
 
 // ---------------- 重命名（管理，要口令） ----------------
-// 三种目标，body 统一 { year, path, name?, newName }：
+// 三种目标，body 统一 { group, path, name?, newName }：
 //   name 给了          → 重命名 path 目录下的文件
 //   path 多级          → 重命名最后一级子目录
-//   path 只有一级      → 重命名整个批次（b.name + tree.n 同步改）
+//   path 只有一级      → 重命名整个集合（b.name + tree.n 同步改）
 // 只改清单里的名字；对象本体是内容寻址，k 不变、不用动。
 route('POST', /^\/api\/tree2\/rename$/, async (req, res) => {
   requireWrite(req);
   const body = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
-  const year = safeYear(body.year);
+  const group = safeGroup(body.group);
   const folder = String(body.path || '').replace(/^\/+|\/+$/g, '');
   const newName = String(body.newName || '').trim();
   const name = body.name ? String(body.name).split(/[\\/]/).pop() : '';
@@ -1913,12 +1913,12 @@ route('POST', /^\/api\/tree2\/rename$/, async (req, res) => {
   if (newName.length > 120) throw new HttpError(400, '新名字太长（≤120 字）');
 
   return writeLibrary(async () => {
-    const file = path.join(cfg.data, `${year}.json`);
+    const file = path.join(cfg.data, `${group}.json`);
     const raw = await fsp.readFile(file, 'utf8').catch(() => null);
     if (!raw) throw new HttpError(404, '清单不存在');
     const manifest = JSON.parse(raw);
     const batch = (manifest.batches || []).find((b) => b.name === segs[0]);
-    if (!batch) throw new HttpError(404, '批次不存在');
+    if (!batch) throw new HttpError(404, '集合不存在');
 
     if (!name) assignFolderIds(manifest);
     const before = name ? null : folderIndex(manifest);
@@ -1956,9 +1956,9 @@ route('POST', /^\/api\/tree2\/rename$/, async (req, res) => {
       target.n = newName;
       renamed = 'dir';
     } else {
-      // 批次重命名
+      // 集合重命名
       if ((manifest.batches || []).some((b) => b.name === newName && b !== batch)) {
-        throw new HttpError(409, '已有同名批次');
+        throw new HttpError(409, '已有同名集合');
       }
       const oldName = batch.name;
       batch.name = newName;
@@ -1977,10 +1977,10 @@ route('POST', /^\/api\/tree2\/rename$/, async (req, res) => {
     recalcManifestStats(manifest);
 
     await writeJsonAtomic(file, manifest);
-    manifestCache.delete(year);
+    manifestCache.delete(group);
     // 改名事件写进 uplog：tree2-publish 开头会把它应用到本地文件夹，
     // 否则下次发布会用本地旧名把云端新名覆盖回去
-    await appendUplog({ type: 'rename', season: year, kind: renamed, path: folder, name: name || '', newName, actor: actorOf(req), at: new Date().toISOString() });
+    await appendUplog({ type: 'rename', group: group, kind: renamed, path: folder, name: name || '', newName, actor: actorOf(req), at: new Date().toISOString() });
     json(res, 200, { ok: true, kind: renamed, newName });
   });
 });
@@ -1990,7 +1990,7 @@ route('POST', /^\/api\/tree2\/rename$/, async (req, res) => {
 route('POST', /^\/api\/tree2\/shortlink$/, async (req, res) => {
   requireWrite(req);
   const body = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
-  const year = safeYear(body.year);
+  const group = safeGroup(body.group);
   const key = safeKey(body.key);
   const st = await fsp.stat(objPath(key)).catch(() => null);
   if (!st || !st.isFile()) throw new HttpError(404, '这个文件不在对象库里');
@@ -1998,7 +1998,7 @@ route('POST', /^\/api\/tree2\/shortlink$/, async (req, res) => {
   const result = await shortLinks.create({
     key,
     name: body.name || (meta && meta.name) || path.basename(key),
-    season: year,
+    group: group,
     ext: path.extname(key),
     size: st.size,
   });
@@ -2019,21 +2019,21 @@ route('DELETE', /^\/api\/tree2\/shortlink\/([0-9a-z]{4})$/, async (req, res, [, 
   json(res, 200, { ok: true });
 });
 
-// ---------------- 批次内目录整理 ----------------
+// ---------------- 集合内目录整理 ----------------
 route('POST', /^\/api\/tree2\/arrange$/, async (req, res) => {
   requireWrite(req);
   let body;
   try { body = JSON.parse(await readBody(req, 16 * 1024)); }
   catch (error) { if (error instanceof SyntaxError) throw new HttpError(400, '目录操作请求格式不合法'); throw error; }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '目录操作请求格式不合法');
-  const year = safeYear(body.year);
+  const group = safeGroup(body.group);
   const { action, source, destination, name, kind, revision } = body;
   if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
     throw new HttpError(400, '请先预览目录操作');
   }
   const operation = { action, source, destination, name, kind };
   const run = async () => {
-    const manifest = await readManifestFile(year).catch(error => {
+    const manifest = await readManifestFile(group).catch(error => {
       if (error.code === 'ENOENT') throw new HttpError(404, '清单不存在');
       throw error;
     });
@@ -2047,7 +2047,7 @@ route('POST', /^\/api\/tree2\/arrange$/, async (req, res) => {
         plan.apply();
         assignFolderIds(manifest);
         rememberFolderChanges(manifest, before);
-        // 跨批次移动后批次统计整体重算，页面数字与实际内容对得上
+        // 跨集合移动后集合统计整体重算，页面数字与实际内容对得上
         if (plan.summary.crossBatch) recalcManifestStats(manifest);
       }
     } catch (error) {
@@ -2056,27 +2056,27 @@ route('POST', /^\/api\/tree2\/arrange$/, async (req, res) => {
     }
     if (revision === undefined) return json(res, 200, plan.summary);
     recalcManifestStats(manifest);
-    await writeJsonAtomic(path.join(cfg.data, `${year}.json`), manifest);
-    manifestCache.delete(year);
-    await appendUplog({ type: 'arrange', season: year, ...operation, actor: actorOf(req), at: new Date().toISOString() });
+    await writeJsonAtomic(path.join(cfg.data, `${group}.json`), manifest);
+    manifestCache.delete(group);
+    await appendUplog({ type: 'arrange', group: group, ...operation, actor: actorOf(req), at: new Date().toISOString() });
     json(res, 200, { ok: true, ...plan.summary });
   };
   return revision === undefined ? run() : writeLibrary(run);
 });
 
-// ---------------- 预建空批次（admin：先建批次再发顾客口令） ----------------
+// ---------------- 预建空集合（admin：先建集合再发顾客口令） ----------------
 route('POST', /^\/api\/tree2\/batch$/, async (req, res) => {
   requireWrite(req);
   const body = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
-  const year = safeYear(body.year);
+  const group = safeGroup(body.group);
   const name = String(body.name || '').trim().replace(/^\/+|\/+$/g, '');
-  if (!name) throw new HttpError(400, '批次名不能为空');
-  if (name === '.' || name === '..' || /[\\/\x00-\x1f]/.test(name)) throw new HttpError(400, '批次名不合法');
-  if (name.length > 120) throw new HttpError(400, '批次名太长（≤120 字）');
+  if (!name) throw new HttpError(400, '集合名不能为空');
+  if (name === '.' || name === '..' || /[\\/\x00-\x1f]/.test(name)) throw new HttpError(400, '集合名不合法');
+  if (name.length > 120) throw new HttpError(400, '集合名太长（≤120 字）');
   return writeLibrary(async () => {
-    const file = path.join(cfg.data, year + '.json');
+    const file = path.join(cfg.data, group + '.json');
     const raw = await fsp.readFile(file, 'utf8').catch(() => null);
-    if (!raw) throw new HttpError(404, '这一届的清单还没生成');
+    if (!raw) throw new HttpError(404, '该分组的清单还没生成');
     const m = JSON.parse(raw);
     m.batches = m.batches || [];
     if (m.batches.some((b) => b.name === name)) return json(res, 200, { ok: true, created: false });
@@ -2084,7 +2084,7 @@ route('POST', /^\/api\/tree2\/batch$/, async (req, res) => {
     m.batches.sort(sortNames);
     recalcManifestStats(m); // 统一走共享实现（batch / attach / remove / rename 同款）
     await writeJsonAtomic(file, m);
-    manifestCache.delete(year);
+    manifestCache.delete(group);
     json(res, 200, { ok: true, created: true, stage: t2StageOf(name) });
   });
 });
@@ -2098,11 +2098,11 @@ route('POST', /^\/api\/tree2\/batch$/, async (req, res) => {
 // ---------------------------------------------------------------- 接口：上传
 
 
-function uploadDirectory(year, key, auth, uploadId) {
+function uploadDirectory(group, key, auth, uploadId) {
   if (uploadId != null && (typeof uploadId !== 'string' || !/^[0-9a-f]{32}$/.test(uploadId))) {
     throw new HttpError(400, '上传会话不合法');
   }
-  const scope = createHash('sha256').update(JSON.stringify([year, key, auth.kind, auth.rec?.id, uploadId ?? null])).digest('hex');
+  const scope = createHash('sha256').update(JSON.stringify([group, key, auth.kind, auth.rec?.id, uploadId ?? null])).digest('hex');
   return path.join(TMP, scope);
 }
 
@@ -2144,7 +2144,7 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-// 批次元数据规则与 build-tree2-index.mjs 保持一致（新建批次时现场推导）
+// 集合元数据规则与 build-tree2-index.mjs 保持一致（新建集合时现场推导）
 const T2_SUBJECTS = ['语文', '数学', '英语', '日语', '物理', '化学', '生物', '政治', '历史', '地理'];
 const t2StageOf = (batchName) => {
   const first = batchName.slice(0, 1).toUpperCase();
@@ -2170,8 +2170,8 @@ function newBatch(name) {
   };
 }
 
-async function attachToManifest(year, m, key, body, actor, uploadKind) {
-  const file = path.join(cfg.data, `${year}.json`);
+async function attachToManifest(group, m, key, body, actor, uploadKind) {
+  const file = path.join(cfg.data, `${group}.json`);
   const { folder: segs, name, size } = body;
   const ext = (/\.([a-z0-9]{1,8})$/i.exec(name) || [, ''])[1].toLowerCase();
   m.batches ||= [];
@@ -2210,7 +2210,7 @@ async function attachToManifest(year, m, key, body, actor, uploadKind) {
   // 入库成功：排队一条推送事件（具体怎么发在 tree2-ingest-push.mjs 里）
   const notification = changed
     ? await ingestPush.enqueue({
-        year,
+        group,
         batchId: batch.tree.folderId,
         batch: batch.name,
         name,
@@ -2225,11 +2225,11 @@ async function attachToManifest(year, m, key, body, actor, uploadKind) {
     ingestPush.cancel(notification);
     throw error;
   }
-  manifestCache.delete(year);
+  manifestCache.delete(group);
 
   // 记录「本机上传」来源（区别于 pan-sync 从本地盘发布的那批），
   // 本地的 tree2-publish 每次发布会把这些采纳回本地清单，避免被重建覆盖
-  await appendUplog({ season: year, key, name, folder: segs.join('/'), sha256: body.sha256, actor, at: new Date().toISOString() });
+  await appendUplog({ group: group, key, name, folder: segs.join('/'), sha256: body.sha256, actor, at: new Date().toISOString() });
 }
 
 // 入库推送：队列、发送、重试全在 tree2-ingest-push.mjs。
@@ -2296,7 +2296,7 @@ route('GET', /^\/$/, async (req, res, m, url) => {
     return res.end();
   }
   const files = await fsp.readdir(cfg.data).catch(() => []);
-  const years = files.filter((f) => f.endsWith('.json') && f !== 'seasons.json').map((f) => f.replace(/\.json$/, '')).sort();
+  const groups = files.filter((f) => f.endsWith('.json') && f !== 'groups.json').map((f) => f.replace(/\.json$/, '')).sort();
   const addr = req.headers.host || '127.0.0.1:8787';
   const api = `http://${addr}`;
   const row = (label, href, note) =>
@@ -2343,15 +2343,15 @@ ${SHARE_PAGE_THEME}
 <table>
 ${row('资料库页面', `/tree2/index.html?api=${api}`, '目录树、搜索、在线预览、上传')}
 ${row('健康检查', '/api/tree2/health', '存储路径、清单数、已入库对象数')}
-${row('届别索引', '/api/tree2/seasons', years.join(' / ') || '还没有清单')}
-${years.map((y) => row(`${y} 届清单`, `/api/tree2/seasons/${y}`, '目录树 + 每个文件的 sha256 / 存储键')).join('')}
+${row('分组索引', '/api/tree2/groups', groups.join(' / ') || '还没有清单')}
+${groups.map((y) => row(`${y} 分组清单`, `/api/tree2/groups/${y}`, '目录树 + 每个文件的 sha256 / 存储键')).join('')}
 </table>
 <h2>给 Flyfish 或别的页面用</h2>
 <p class="deck">跨域直接请求下面这些地址；如果要嵌在本站域名下，用 <code>server/tree2.mjs</code> 网关做同源转发。</p>
 <table>
-${row('取文件', `/api/tree2/files/${years[years.length - 1] || '2026'}?k=ab%2F&lt;sha256&gt;.pdf`, '支持 Range，加 &amp;download=1 走附件下载')}
-${row('秒传探测', `/api/tree2/files/${years[years.length - 1] || '2026'}?h=&lt;sha256&gt;`, '返回 {exists,key}')}
-${row('存储状态', `/api/tree2/storage/${years[years.length - 1] || '2026'}`, '只列真正在盘上的键')}
+${row('取文件', `/api/tree2/files/${groups[groups.length - 1] || '2026'}?k=ab%2F&lt;sha256&gt;.pdf`, '支持 Range，加 &amp;download=1 走附件下载')}
+${row('秒传探测', `/api/tree2/files/${groups[groups.length - 1] || '2026'}?h=&lt;sha256&gt;`, '返回 {exists,key}')}
+${row('存储状态', `/api/tree2/storage/${groups[groups.length - 1] || '2026'}`, '只列真正在盘上的键')}
 </table>
 </main>
 </body></html>`;

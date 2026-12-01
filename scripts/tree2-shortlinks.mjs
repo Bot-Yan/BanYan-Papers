@@ -78,7 +78,7 @@ export function createShortLinkStore({ sharesFile, log = () => {} }) {
   const isExpired = (entry, now = Date.now()) => Boolean(entry.expiresAt) && entry.expiresAt <= now;
 
   /** 给存储键建一条短链；同一个 key 复用未过期的短码，避免每次点都生成新的。 */
-  async function create({ key, name, season, ext, size }) {
+  async function create({ key, name, group, ext, size }) {
     if (typeof key !== 'string' || !/^[0-9a-f]{2}\/[0-9a-f]{64}(?:\.[a-z0-9]{1,8})?$/i.test(key)) {
       throw Object.assign(new Error('存储键不合法'), { status: 400 });
     }
@@ -98,7 +98,7 @@ export function createShortLinkStore({ sharesFile, log = () => {} }) {
     const entry = {
       code, pin, key,
       name: String(name || '').slice(0, 200),
-      season: String(season || '').slice(0, 4),
+      group: String(group || '').slice(0, 4),
       ext: String(ext || '').toLowerCase().slice(0, 10),
       size: Number.isFinite(size) ? size : 0,
       createdAt: now,
