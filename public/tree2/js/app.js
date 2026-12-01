@@ -193,7 +193,14 @@ function parentPath(p) {
   const parts = seg(p);
   if (parts.length > 1) return parts.slice(0, -1).join('/');
   const b = batchByName(parts[0]);
-  return b ? stagePath(b.stage) : '';
+  // 单集合阶段没有显式的阶段页，上一级直接回根
+  return b && !isSoloStage(b.stage) ? stagePath(b.stage) : '';
+}
+
+/** 某阶段下是否只有一个集合（此时不再把阶段当独立一层展示）。 */
+function isSoloStage(s) {
+  if (!state.manifest) return false;
+  return state.manifest.batches.filter((b) => b.stage === s).length === 1;
 }
 
 /** 面包屑：每一层都带可点的路径。 */
@@ -202,12 +209,13 @@ function crumbTrail(p) {
   if (!p) return out;
   if (isStage(p)) {
     const s = stageKey(p);
-    out.push({ label: `${s} 阶段`, path: stagePath(s) });
+    // 单集合阶段：面包屑直接写集合名，不出现「省外 阶段」这层
+    out.push({ label: isSoloStage(s) ? (state.manifest.stages?.[s]?.name || s) : `${s} 阶段`, path: stagePath(s) });
     return out;
   }
   const parts = seg(p);
   const b = batchByName(parts[0]);
-  if (b) out.push({ label: `${b.stage} 阶段`, path: stagePath(b.stage) });
+  if (b && !isSoloStage(b.stage)) out.push({ label: `${b.stage} 阶段`, path: stagePath(b.stage) });
   parts.forEach((name, i) => out.push({ label: name, path: parts.slice(0, i + 1).join('/') }));
   return out;
 }
@@ -674,9 +682,21 @@ function renderTree() {
       list.appendChild(renderNode(b.tree, b.tree.n, 1, m.files, true));
     }
   } else {
-    // 默认按阶段分组：A / B / C … 每个阶段下挂它的集合
-    const stages = [...new Set(state.manifest.batches.map((b) => b.stage))];
-    for (const s of stages) {
+    // 默认按阶段分组：A / B / C … 每个阶段下挂它的集合。
+    // 例外：阶段下只有一个集合时不再套一层虚拟目录——否则会显示成
+    // 「省外 · 高考真题 / 高考真题」这种一进一出的重复嵌套，直接把集合摆在根上。
+    const byStage = new Map();
+    for (const b of state.manifest.batches) {
+      const k = b.stage;
+      if (!byStage.has(k)) byStage.set(k, []);
+      byStage.get(k).push(b);
+    }
+    for (const [s, batches] of byStage) {
+      if (batches.length === 1) {
+        const b = batches[0];
+        list.appendChild(renderNode(b.tree, b.tree.n, 1, countFiles(b.tree), false));
+        continue;
+      }
       const sn = stageNode(s);
       list.appendChild(renderNode(sn, stagePath(s), 1, countFiles(sn), false));
     }
@@ -1067,9 +1087,13 @@ function renderHome(main) {
       <h3 style="font-family:var(--serif);margin:26px 0 10px">按阶段</h3>
       <div class="t2-grid3">
         ${Object.entries(byStage)
-          .map(([stage]) => {
+          .map(([stage, n]) => {
             const meta = stages[stage] || { name: stage };
-            return `<div class="t2-tile" data-stage="${esc(stage)}"><h4>${esc(stage)} · ${esc(meta.name)}</h4><p>${byStage[stage]} 批 · ${esc(meta.note || '')}</p></div>`;
+            // 阶段下只有一个集合时，卡片直接写集合名，不重复「A · 八月·开学考」那套
+            const title = n === 1
+              ? (meta.name || stage)
+              : `${stage} · ${meta.name || ''}`.trim();
+            return `<div class="t2-tile" data-stage="${esc(stage)}"><h4>${esc(title)}</h4><p>${n} 批 · ${esc(meta.note || '')}</p></div>`;
           })
           .join('')}
       </div>
