@@ -283,19 +283,201 @@ node scripts/tree2-preserve-folder-ids.mjs online-2026.json scanned-2026.json re
 
 ## 入库订阅
 
-在服务配置 `TREE2_UPDATE_ORIGIN`（业务 Backend 的 HTTPS 源站）和 `TREE2_UPDATE_TOKEN`。在 Backend 设置相同令牌，先应用 `031-resource-push-digests` 迁移并更新 Bot，再在 Console「Bot → 订阅推送 → TreeNext」配置目标群。
+文件入库（管理上传 / WebDAV 写入）后，把事件推给一个**外部服务**，典型用途是让它往群里发通知。推送**默认关闭**，不配置就完全空转，不影响上传本身。
 
-**默认关闭推送**。入库来源包含管理上传与 WebDAV 写入。
+### 数据流
 
-`data/update-push.json` 是服务器上的运行数据（受 `.deployignore` 保护），部署不会改写它。换地址或令牌时直接改服务器上的这个文件，或用环境变量覆盖（进程环境优先）。
+```text
+上传 ──→ tree2-files-server
+          │  入库成功且内容有变（existing.k !== key）
+          ↓
+       data/update-outbox/<毫秒>-<uuid>.json      ← 先落盘，重启不丢
+          │  每 5 秒轮询
+          ↓
+       POST <origin>/api/treenext/updates         ← 你的外部服务
+          │  Authorization: Bearer <token>
+          │  只有返回 202 才算成功
+          ↓
+       成功 → 删事件文件；失败 / 超时 → 保留，下轮重试
+```
 
-入库事件通过运行时 `data/update-outbox/` 重试发往 Backend。启用合图时，同群从最近一次入库等待约两分钟，从第一条最多等待约五分钟。群消息附稳定的集合目录链接。
+### 对外接口约定
 
-> 离线重扫通过自己的发布工具写清单，**目前未接入此事件**。
+这是**你去实现的一端**，tree2 只负责按下面的约定调用：
+
+```http
+POST /api/treenext/updates
+Authorization: Bearer <32~128 位 [A-Za-z0-9_-]>
+Content-Type: application/json
+```
+
+请求体（**只发这几个字段，多带会被判无效**）：
+
+```json
+{
+  "eventId": "550e8400-e29b-41d4-a716-446655440000",
+  "at": "2026-12-01T11:03:22.000Z",
+  "group": "2026",
+  "batchId": "3ae53f53-2a6f-49d5-b745-70d291a7d17a",
+  "batch": "A1 福州一检",
+  "name": "数学 原卷.pdf",
+  "origin": "staff"
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `eventId` | UUID，可用于幂等去重 |
+| `at` | ISO 时间戳 |
+| `group` | 分组 id，只推 `20xx` 形式的 |
+| `batchId` | 集合的稳定 `folderId`，**优先用它定位集合** |
+| `batch` | 集合名（`folderId` 缺失时的回退） |
+| `name` | 文件名，已截断 300 字并去掉控制字符 |
+| `origin` | `staff`（管理上传）或 `guest`（WebDAV 写入） |
+
+**响应要求**：返回 `202 Accepted` 才算成功。其他状态码（含 `200`）都按失败处理，事件保留并每 5 秒重试。
+
+**超时** 8 秒，**不跟随重定向**（`redirect: 'error'`）。
+
+### 方式一：外部服务器（推荐）
+
+外部服务部署在任何能公网访问的地方，**必须是 HTTPS**。
+
+**1. 在 tree2 侧配置**
+
+推荐放环境变量（systemd 的 `EnvironmentFile`）：
+
+```ini
+TREE2_UPDATE_ORIGIN=https://bot.example.com
+TREE2_UPDATE_TOKEN=<32~128 位的随机串>
+```
+
+也可以放 `data/update-push.json`（受 `.deployignore` 保护，部署不会覆盖）：
+
+```json
+{ "origin": "https://bot.example.com", "token": "<同一个令牌>" }
+```
+
+> `TREE2_UPDATE_ORIGIN` 只接受**纯源站**：不能带路径、查询串、账号密码。
+> 写成 `https://bot.example.com/webhook` 会被拒绝——接口路径固定为 `/api/treenext/updates`。
+
+生成一个合规令牌：
+
+```bash
+head -c 48 /dev/urandom | base64 | tr -d '/+=' | head -c 48
+```
+
+**2. 在外部服务侧实现接口**
+
+```js
+// Express 示例
+app.post('/api/treenext/updates', express.json(), (req, res) => {
+  const auth = req.get('authorization') || '';
+  if (auth !== `Bearer ${process.env.TREE2_UPDATE_TOKEN}`) return res.sendStatus(401);
+
+  const { eventId, group, batch, name, origin } = req.body;
+  // 用 eventId 做幂等去重，再往目标群发消息
+  console.log(`[${group}] ${batch} / ${name} (${origin})`);
+  res.sendStatus(202);   // 必须是 202
+});
+```
+
+**3. 验证**
+
+```bash
+# 手工模拟一次推送，确认对方能收到并回 202
+curl -i -X POST https://bot.example.com/api/treenext/updates \
+  -H "Authorization: Bearer $TREE2_UPDATE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"eventId":"test-1","at":"2026-12-01T00:00:00Z","group":"2026","batchId":"x","batch":"测试集合","name":"测试.pdf","origin":"staff"}'
+# 期望：HTTP/1.1 202
+```
+
+然后传一个文件，看 `data/update-outbox/` 里的文件是否消失、对方是否收到。
+
+### 方式二：Bot 跑在同一台机器上
+
+Bot 和 tree2 同机时，**没必要绕公网一圈**——走本机回环即可，但要解决两个约束：
+
+**① 协议必须是 HTTPS**
+
+`resolveUpdateEndpoint()` 只接受 `https:`。用本机 HTTP 会被直接拒绝，日志打
+`TREE2_UPDATE_ORIGIN 需要是 HTTPS 源站`。
+
+给本机 Bot 加一层自签 HTTPS 即可，最简单是让 nginx 做 TLS 终结：
+
+```nginx
+# Bot 真实监听 127.0.0.1:3200，只在本机提供 HTTPS
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name bot.local;
+
+    ssl_certificate     /etc/ssl/local/bot.crt;
+    ssl_certificate_key /etc/ssl/local/bot.key;
+
+    location /api/treenext/updates {
+        proxy_pass http://127.0.0.1:3200;
+        proxy_set_header Host $host;
+    }
+}
+```
+
+```bash
+# 生成自签证书
+sudo mkdir -p /etc/ssl/local
+sudo openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -keyout /etc/ssl/local/bot.key -out /etc/ssl/local/bot.crt \
+  -subj "/CN=bot.local"
+```
+
+**② 自签证书要能被 Node 信任**
+
+tree2 用 `fetch` 发请求，默认校验证书。自签证书需要显式信任：
+
+```ini
+# 加进 tree2 的 systemd 环境
+NODE_EXTRA_CA_CERTS=/etc/ssl/local/bot.crt
+TREE2_UPDATE_ORIGIN=https://bot.local:8443
+TREE2_UPDATE_TOKEN=<32~128 位的随机串>
+```
+
+> `NODE_EXTRA_CA_CERTS` 只在 Node 启动时读取，改完要 `systemctl restart tree2`。
+
+**更省事的替代**：如果 Bot 本来就有公网域名（哪怕和 tree2 同机），直接用那个域名更简单——
+`TREE2_UPDATE_ORIGIN=https://bot.example.com`，无需自签证书。
+
+### 关闭推送
+
+三种方式任选：
+
+1. **不配这两个变量**（`update-push.json` 也不存在）→ `endpoint` 为 null，全部空转
+2. **以 `--private` 启动服务** → `cfg.privateRead` 为 true，强制不推送
+3. **令牌不合法**（不是 32~128 位 `[A-Za-z0-9_-]`）→ `resolveUpdateEndpoint` 返回 null
+
+### 排查
+
+```bash
+# 队列里积压了多少事件（正常情况下应该很快清空）
+ls -1 /srv/treenext/data/update-outbox/ 2>/dev/null | wc -l
+
+# 服务日志里的推送相关输出
+journalctl -u tree2 -n 100 --no-pager | grep 'tree2'
+```
+
+常见日志与含义：
+
+| 日志 | 含义 |
+|---|---|
+| `TREE2_UPDATE_ORIGIN 需要是 HTTPS 源站` | origin 写错（带路径 / 非 HTTPS / 带账号密码） |
+| `入库推送暂不可用，待重试 HTTP 500` | 对方返回非 202 |
+| `清单不可用，推送事件暂留待重试` | 清单暂时读不到，事件保留 |
+| `找不到集合，丢弃推送事件` | 集合已被删除，事件作废 |
+| `文件不在清单中，丢弃推送事件` | 文件已被删除或改名 |
 
 ### 模块边界
 
-推送逻辑单独放在 `scripts/tree2-ingest-push.mjs`，`tree2-files-server.mjs` 只注入依赖、启轮询，不参与队列和发送细节：
+推送逻辑单独放在 `scripts/tree2-ingest-push.mjs`，`tree2-files-server.mjs` 只注入依赖、启轮询，
+不参与队列和发送细节。`tree2-webdav.mjs` 通过主服务注入的 `ingestPush` 共用同一个队列。
 
 ```js
 import { createIngestPush, readUpdateCredentials, resolveUpdateEndpoint, updateLabel } from './tree2-ingest-push.mjs';
@@ -313,14 +495,16 @@ push.start();                                                             // 服
 
 - **只推新增或内容变更**：入库时 `changed`（`existing.k !== key`）才入队，重传同一文件不重复推
 - **先落盘再发送**：事件写成 `update-outbox/<毫秒>-<uuid>.json`，服务重启不丢
-- **202 才算成功**：Backend 返回非 202 就当失败，事件保留，每 5 秒重试；成功才删文件
+- **单批上限 150 条**，超出留到下一轮
+- **202 才算成功**：返回非 202 就当失败，事件保留，每 5 秒重试；成功才删文件
 - **发送前回查**：重启可能留下「事件已暂存、manifest 尚未替换」的残局，投递前确认文件真在 manifest 里，否则丢弃
-- **只处理 20xx 年目录**：`/^20\d{2}$/`，其他目录不入队
+- **只处理 20xx 年目录**：`/^20\\d{2}$/`，其他分组不入队
 - **源站必须是纯 HTTPS**：带路径、查询串、账号密码的一律拒绝
 - **标签清洗**：集合名/文件名截断并去掉控制字符与双向文本控制符，防止注入群消息
 - **未配置时全部空转**：`endpoint` 为 null 时 `enqueue()` / `flush()` 都不做事，不影响上传本身
 
----
+> 离线重扫通过自己的发布工具写清单，**目前未接入此事件**。
+
 
 ## 删除语义
 
