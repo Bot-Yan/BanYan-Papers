@@ -518,9 +518,11 @@ function t2BatchDet(tree, batchName) {
     const isAnswer = T2_ANSWER_WORDS.some((w) => file.name.includes(w));
     if (!isPaper && !isAnswer && !isListen) continue;
     for (const subj of subjects) {
-      const cell = det.get(subj) || { paper: false, answer: false };
+      const cell = det.get(subj) || { paper: false, answer: false, listen: false };
       if (isPaper) cell.paper = true;
       if (isAnswer) cell.answer = true;
+      // 听力只有英语/日语有意义（与前端 SUBJECTS[].listen 一致），其余科忽略
+      if (isListen && (subj === '英语' || subj === '日语')) cell.listen = true;
       det.set(subj, cell);
     }
   }
@@ -584,6 +586,35 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/index$/, async (req, res, [, year
 // 单个批次的子树：左树展开 / 目录页才拉（gzip 后中位 ~2KB，最大 ~11KB）。
 // 子树自带 ETag：只改了一个批次时，其它批次的 304 不受影响。
 // 第二段既可以是批次 folderId，也可以是批次名（早期数据没分配 folderId 也能用）。
+// 覆盖矩阵：一届所有批次的「学科 × 试卷/答案/听力」网格，一次返回。
+// 之前 Console 要逐个拉 /batches/:id（2026 届 53 个批次 ≈ 53 个请求、180KB），
+// 只为把这些信息压成一张布尔表；这里直接算好，单届压缩后仅几 KB。
+route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/matrix$/, async (req, res, [, year]) => {
+  requireRead(req);
+  year = safeYear(year);
+  const raw = await fsp.readFile(path.join(cfg.data, `${year}.json`), 'utf8').catch(() => null);
+  if (!raw) throw new HttpError(404, '这一届的清单还没生成');
+  const m = JSON.parse(raw);
+  const subjects = T2_SUBJECTS;
+  const rows = (m.batches || []).map((b) => {
+    const det = t2BatchDet(b.tree, b.name);
+    // cells 与 subjects 同序：每科一个 [试卷, 答案, 听力] 三元组，用位压成一个整数
+    // （bit0=试卷 bit1=答案 bit2=听力），前端解包即可，体积最小。
+    const cells = subjects.map((name) => {
+      const cell = det.get(name);
+      return (cell && cell.paper ? 1 : 0) | (cell && cell.answer ? 2 : 0) | (cell && cell.listen ? 4 : 0);
+    });
+    return {
+      name: b.name,
+      folderId: (b.tree || {}).folderId,
+      provincial: t2IsProvincial(b.name),
+      done: t2BatchDone(b.tree, b.name),
+      cells,
+    };
+  });
+  json(res, 200, { schema: m.schema, year: m.year, subjects, rows }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+});
+
 route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/batches\/([^/]+)$/, async (req, res, [, year, rawId]) => {
   requireRead(req);
   year = safeYear(year);
