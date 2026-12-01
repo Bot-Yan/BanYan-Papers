@@ -464,6 +464,79 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)$/, async (req, res, [, year]) => {
 // 轻量届别索引：批次名单 + 计数 + 在线数 + 最近新增，不含整棵目录树。
 // 主页/左树首屏只拉这份（几 KB），点开哪个批次再拉哪个批次的子树；
 // 搜索/收藏/文件深链才回退到上面的整份清单。
+
+// ---------------------------------------------------------------- 批次完成度
+// 「全科齐」的判据（与 Console 侧一致，改这里就要同步改 src/scripts/tree2.ts）：
+//   福建卷：批次里出现过的每个学科都要「试卷 + 答案」配对（听力可选）
+//   省外卷：只看语文、数学、英语三科
+// 放在服务端算，index 接口直接返回 done：Console 打开面板时不必再拉整届清单
+// 遍历整棵树（那样每届要传 95KB+）。
+const T2_PAPER_WORDS = ['原卷', '试卷', '试题', '真卷', '题库'];
+const T2_ANSWER_WORDS = ['答案', '解析', '详解', '评分细则', '细则', '评分参考', '评分说明', '参考答案', '参考译文', '阅卷', '答题'];
+const T2_HARD_JUNK = ['答题卡', '彩卡', '细目表', '切线', '单词', '必看', '词汇整理', '参考学校', '考试信息', '名单', '成绩', '组卷建议', '语料'];
+const T2_AUDIO_EXT = /\.(mp3|wav|m4a|aac|flac|ogg)$/i;
+const T2_STAGE_ORDER = 'ABCDEFGHZ';
+
+/** 批次根目录是否是省外卷（无字母前缀）。 */
+const t2IsProvincial = (name) => !T2_STAGE_ORDER.includes(String(name[0] || '').toUpperCase());
+
+/** 从文件名 + 祖先目录推断这一批里每个学科有没有试卷/答案。 */
+function t2BatchDet(tree, batchName) {
+  const det = new Map();
+  const files = [];
+  const walk = (n, dirs, siblings) => {
+    const kids = n.c || [];
+    const names = kids.map((c) => c.n);
+    for (const c of kids) {
+      if (c.t === 'd') walk(c, [...dirs, c.n], names);
+      else files.push({ name: c.n, dirs, siblings: names });
+    }
+  };
+  walk(tree || {}, [], []);
+  // 仅 Z 批次把批次名当学科上下文（Z【英语】是真实学科标记）
+  const batchSubjs = /^Z/.test(batchName) ? T2_SUBJECTS.filter((s) => batchName.includes(s)) : [];
+  for (const file of files) {
+    const base = file.name.replace(/\.[a-z0-9]+$/i, '');
+    let subjects = T2_SUBJECTS.filter((s) => base.includes(s));
+    if (!subjects.length) {
+      const set = new Set(batchSubjs);
+      // 跳过「缺X」这类反义目录，否则「缺历史」会被当成历史试卷
+      for (const dir of file.dirs) {
+        if (dir.includes('缺')) continue;
+        for (const s of T2_SUBJECTS) if (dir.includes(s)) set.add(s);
+      }
+      subjects = set.size
+        ? [...set]
+        : T2_SUBJECTS.filter((s) => file.siblings.some((n) => n !== file.name && n.includes(s)));
+    }
+    if (!subjects.length) continue;
+    const isAudio = T2_AUDIO_EXT.test(file.name);
+    const isListen = isAudio || base.includes('听力');
+    const junk = T2_HARD_JUNK.some((w) => file.name.includes(w));
+    if (junk) continue;
+    const isPaper = !isAudio && T2_PAPER_WORDS.some((w) => file.name.includes(w));
+    const isAnswer = T2_ANSWER_WORDS.some((w) => file.name.includes(w));
+    if (!isPaper && !isAnswer && !isListen) continue;
+    for (const subj of subjects) {
+      const cell = det.get(subj) || { paper: false, answer: false };
+      if (isPaper) cell.paper = true;
+      if (isAnswer) cell.answer = true;
+      det.set(subj, cell);
+    }
+  }
+  return det;
+}
+
+/** 这一批是否「全科齐」。 */
+function t2BatchDone(tree, batchName) {
+  const det = t2BatchDet(tree, batchName);
+  const names = t2IsProvincial(batchName) ? ['语文', '数学', '英语'] : [...det.keys()];
+  return names.length > 0 && names.every((n) => {
+    const cell = det.get(n);
+    return Boolean(cell && cell.paper && cell.answer);
+  });
+}
+
 route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/index$/, async (req, res, [, year]) => {
   requireRead(req);
   year = safeYear(year);
@@ -493,6 +566,8 @@ route('GET', /^\/api\/tree2\/seasons\/([^/]+)\/index$/, async (req, res, [, year
       folderId: (b.tree || {}).folderId,
       tree: { n: b.name, t: 'd', folderId: (b.tree || {}).folderId, p: (b.tree || {}).p },
       online,
+      // 全科试卷+答案配对齐了没有：Console 顶层列表的红勾直接用这个，不再自己遍历
+      done: t2BatchDone(b.tree, b.name),
     };
   });
   recent.sort((a, b) => String(b.w).localeCompare(String(a.w)));
