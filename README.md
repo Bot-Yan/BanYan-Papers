@@ -130,12 +130,50 @@ storage/tree2/
 | GET | `/api/tree2/groups` | 分组索引（`public/tree2/data/groups.json`） |
 | GET | `/api/tree2/groups/:group` | 该分组的完整清单 |
 | GET | `/api/tree2/groups/:group/index` | 预计算的导航索引（含集合完成标记 `done`） |
+| GET | `/api/tree2/groups/:group/index?expand=scenes` | 同上，但把**合集型集合**摊平成各场次（见下） |
 | GET | `/api/tree2/groups/:group/matrix` | 覆盖矩阵接口 |
 | GET | `/api/tree2/groups/:group/batches/:id` | 单个集合详情 |
 | GET | `/api/tree2/search/:group` | 站内搜索 |
 | GET | `/api/tree2/stats` | 统计信息 |
 | GET | `/api/tree2/site` | 站点运行时配置（备案号等） |
 | GET | `/api/tree2/health` | 自检：存储路径、清单数、已入库对象数 |
+
+### 合集型集合（`expand=scenes`）
+
+有些集合是把一批独立考试打包在一起，父集合只是个壳，内容全在各子目录里：
+
+```text
+浙江省11月9场联考+质检（2026.11）
+├── 杭州一模        ├── 绍兴一模        ├── 嘉兴一模
+├── 金华十校        ├── 宁波、舟山一模   ├── 台州一模
+├── 温州一模        ├── 湖丽衢一模      └── 9+1联盟
+└── 清单.md
+```
+
+**网页**保留这个大文件夹，点箭头在左树里缩进展开各场次（数据本来就在，接口不用改）。
+**Console / Bot** 需要逐场看收集进度，请求时带 `?expand=scenes`：
+
+```bash
+GET /api/tree2/groups/2027/index?expand=scenes
+```
+
+返回的 `batches` 会把这 9 场各算一条，每条带自己的 `files` / `dirs` / `bytes` /
+`online` / `done`，并多一个 `parentName` 标明出处：
+
+```json
+{ "name": "杭州一模", "parentName": "浙江省11月9场联考+质检（2026.11）",
+  "files": 6, "done": true, "folderId": "…", "path": "浙江省11月…/杭州一模" }
+```
+
+**判定为合集的条件**（`t2SceneDirs()`，`matrix` 接口用的是同一套）：
+
+1. 根目录下没有**内容文件**——有资料文件说明主体在本层，子目录只是补充；
+   但 `清单.md` / `README` 这类说明性文件不算（合集常放一份清单记录各场信息）
+2. 子目录数量 ≥ 2——只有一个子目录时拆开等于把名字换一遍
+3. 子目录名不是纯学科分类（`地理`、`化学` 这种是分科，不是分场）
+
+反例：「A1 福州一检 / 数学（重庆八中模拟二）」——周考借用了别的卷子，
+主体仍在本批根目录，不会被拆。
 
 ### 文件读写
 

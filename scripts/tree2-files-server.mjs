@@ -449,6 +449,48 @@ const T2_STAGE_ORDER = 'ABCDEFGHZ';
 /** 集合根目录是否是省外卷（无字母前缀）。 */
 const t2IsProvincial = (name) => !T2_STAGE_ORDER.includes(String(name[0] || '').toUpperCase());
 
+/**
+ * 找出「合集型」集合里真正代表各场次的子目录。
+ *
+ * 有些集合是把一批独立的考试打包在一起（「浙江省11月9场联考+质检」、
+ * 「省质检10个地市卷」），父集合本身只是个壳，内容全在各子目录里。
+ * 这类父集合在网页上保留成一整块更好浏览（拆开会把列表撑得很长），
+ * 但接口（Console 的覆盖矩阵、Bot 的订阅）需要逐场可见——两边都用这个函数判定。
+ *
+ * 只有同时满足以下条件才拆：
+ *   1. 父集合根目录下没有**内容文件**（有资料文件说明主体在本层，子目录只是补充）；
+ *      但 清单.md / README 这类说明性文件不算——合集常放一份清单记录各场考试信息；
+ *   2. 子目录数量 ≥ 2（只有一个子目录时拆开等于把名字换一遍，没有意义）；
+ *   3. 子目录名不是「纯学科分类」（「地理」「化学」这种是分科，不是分场）。
+ *
+ * 反例（不拆）：A1 福州一检 / 数学（重庆八中模拟二）、物理（厦门质检）
+ *   —— 周考借用了别的卷子，主体仍在本批根目录。
+ *
+ * @param {{c?: Array}} tree 集合的目录树
+ * @returns {Array} 代表各场次的子目录节点；不是合集时返回空数组
+ */
+function t2SceneDirs(tree) {
+  const kids = (tree && tree.c) || [];
+  const subdirs = kids.filter((c) => c.t === 'd');
+  // 根目录的「说明性文件」不算内容——合集常放一份 清单.md / README 记录各场信息，
+  // 它的存在不代表主体资料在本层，不能因此判定「不是合集」。
+  // 注意：中文后面不能跟 \b（汉字和 "." 之间不构成单词边界），只匹配前缀即可。
+  const CONTENT = /\.(md|txt|json|yml|yaml)$/i;
+  const README = /^(清单|说明|目录|README|readme|index)/i;
+  const rootFiles = kids.filter((c) =>
+    c.t === 'f' && !(CONTENT.test(c.n || '') && README.test(c.n || '')));
+  if (rootFiles.length > 0) return [];
+  const isSubjectDir = (name) => {
+    const m = /^(.*?)[（(]([^）)]*)[）)]\s*$/.exec(name);
+    const core = (m ? m[1] : name).trim();
+    if (!T2_SUBJECTS.includes(core)) return false;
+    const SCENE_HINT = /(\d{4}|届|考试|检测|联考|模拟|一模|二模|质检|期中|期末|月考|周考|调研)/;
+    return !(m && SCENE_HINT.test(m[2]));
+  };
+  const scenes = subdirs.filter((sub) => !isSubjectDir(sub.n));
+  return scenes.length >= 2 ? scenes : [];
+}
+
 /** 从文件名 + 祖先目录推断这一批里每个学科有没有试卷/答案。 */
 function t2BatchDet(tree, batchName, extraSubjects = []) {
   const det = new Map();
@@ -513,16 +555,22 @@ function t2BatchDone(tree, batchName, extraSubjects = []) {
   });
 }
 
-route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group]) => {
+route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group], url) => {
   requireRead(req);
   group = safeGroup(group);
+  // expand=scenes：把「合集型」集合（如「浙江省11月9场联考」）里的各场次
+  // 摊平成独立条目，方便 Console / Bot 逐场看收集进度。
+  // 网页左树不传这个参数——它保留大文件夹，点箭头缩进展开各场次。
+  const expandScenes = url && url.searchParams.get('expand') === 'scenes';
   const raw = await fsp.readFile(path.join(cfg.data, `${group}.json`), 'utf8').catch(() => null);
   if (!raw) throw new HttpError(404, '该分组的清单还没生成');
   const m = JSON.parse(raw);
   const objects = await objectKeysCached();
   const freshCutoff = Date.now() - 8 * 86400000;
   const recent = [];
-  const batches = (m.batches || []).map((b) => {
+  const batches = (m.batches || []).flatMap((b) => {
+    // 统计 + 最近新增：对整棵子树走一遍。合集型父集合走下面的摊平分支，
+    // 由每个子场次各自调用 walkSub 统计，所以这里的 walk 只给普通集合用。
     let online = 0;
     const walk = (n, folder) => {
       for (const c of n.c || []) {
@@ -535,8 +583,51 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group
         }
       }
     };
+
+    // 合集型集合（「浙江省11月9场联考」这类）摊平：每场子目录各算一个集合。
+    // 只在带 expand=scenes 时生效——网页左树要保留大文件夹形式（点箭头缩进展开），
+    // Console / Bot 需要逐场看进度，所以它们显式带上这个参数。
+    const scenes = expandScenes ? t2SceneDirs(b.tree) : [];
+    if (scenes.length) {
+      return scenes.map((sub) => {
+        const bytes = sumTreeBytes(sub);
+        const files = countTreeFiles(sub);
+        // 这一场自己的在线文件数与最近新增（walk 会把新增塞进 recent，带上一场自己的路径前缀）
+        let subOnline = 0;
+        const walkSub = (n, folder) => {
+          for (const c of n.c || []) {
+            if (c.t === 'd') walkSub(c, `${folder}/${c.n}`);
+            else {
+              if (c.k && objects.has(c.k)) subOnline++;
+              if (c.k && c.w && Date.parse(c.w) >= freshCutoff) {
+                recent.push({ n: c.n, k: c.k, s: c.s || 0, e: c.e || '', w: c.w, o: objects.has(c.k) ? 1 : 0, folder });
+              }
+            }
+          }
+        };
+        walkSub(sub, `${b.name}/${sub.n}`);
+        // 子场次只判「本场涉及的学科」是否试卷+答案配对，不套省外卷只看语数英的规则
+        const subCtx = T2_SUBJECTS.filter((x) => sub.n.includes(x));
+        const det = t2BatchDet(sub, sub.n, subCtx);
+        const subDone = det.size > 0 && [...det.values()].every((c) => c && c.paper && c.answer);
+        return {
+          // 子场次名可能不含父合集名（「杭州一模…」），带上 parentName 便于调用方知道归属
+          name: sub.n,
+          parentName: b.name,
+          stage: b.stage, type: b.type, date: b.date,
+          files, dirs: (sub.c || []).filter((c) => c.t === 'd').length, bytes,
+          subj: subCtx,
+          folderId: sub.folderId,
+          path: `${b.name}/${sub.n}`,
+          tree: { n: sub.n, t: 'd', folderId: sub.folderId, p: sub.p },
+          online: subOnline,
+          done: subDone,
+        };
+      });
+    }
+
     walk(b.tree || {}, b.name);
-    return {
+    return [{
       name: b.name, stage: b.stage, type: b.type, date: b.date,
       files: b.files, dirs: b.dirs, bytes: b.bytes, subj: b.subj || [],
       folderId: (b.tree || {}).folderId,
@@ -544,7 +635,7 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group
       online,
       // 全科试卷+答案配对齐了没有：Console 顶层列表的红勾直接用这个，不再自己遍历
       done: t2BatchDone(b.tree, b.name),
-    };
+    }];
   });
   recent.sort((a, b) => String(b.w).localeCompare(String(a.w)));
   recent.length = Math.min(recent.length, 60);
@@ -588,25 +679,10 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/matrix$/, async (req, res, [, grou
       done: t2BatchDone(tree, b.name),
       cells: packCells(det),
     };
-    const subdirs = (tree.c || []).filter((c) => c.t === 'd');
-    const rootFiles = (tree.c || []).filter((c) => c.t === 'f');
-    // 「子目录」的含义有两种，只有第二种才拆成子行：
-    //   ① 周考/月考借用别人的卷子（「数学（重庆八中模拟二）」「物理（厦门质检）」）——
-    //      主体资料仍在本批根目录，子目录只是补充，拆开反而把同一场周考切碎。
-    //   ② 整批按场次/地区分包（根目录没有文件，内容全在子目录里，如省质检按地市分区）——
-    //      这才是真正的多场次，需要逐场看齐没齐。
-    // 另外子目录名整名就是学科（「地理」「化学」）时只是学科分类，同样不拆。
-    const isSubjectDir = (name) => {
-      const m = /^(.*?)[（(]([^）)]*)[）)]\s*$/.exec(name);
-      const core = (m ? m[1] : name).trim();
-      if (!T2_SUBJECTS.some((subj) => core === subj)) return false;
-      const T2_SCENE_HINT = /(\d{4}|届|考试|检测|联考|模拟|一模|二模|质检|期中|期末|月考|周考|调研)/;
-      return !(m && T2_SCENE_HINT.test(m[2]));
-    };
-    const sceneDirs = rootFiles.length === 0
-      ? subdirs.filter((sub) => !isSubjectDir(sub.n))
-      : [];
-    if (sceneDirs.length >= 2) {
+    // 「子目录」的含义有两种，只有整批按场次/地区分包时才拆成子行——
+    // 判定规则集中在 t2SceneDirs()，index 接口的摊平用的是同一套。
+    const sceneDirs = t2SceneDirs(tree);
+    if (sceneDirs.length) {
       row.children = sceneDirs.map((sub) => {
         // 子场次自带学科上下文的可能性低，集合名不带进来，避免把父名里的学科灌进每一场
         // 子目录名若直接是学科（「地理」「化学」），把它当学科上下文，
