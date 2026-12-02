@@ -333,14 +333,14 @@ async function manifestKeys(group) {
   const hit = manifestCache.get(group);
   if (hit && Date.now() - hit.at < 30000) return hit.keys;
   const keys = new Set();
-  const m = await readManifestFile(group).catch(() => null);
+  const manifest = await readManifestFile(group).catch(() => null);
   const walk = (node) => {
     for (const c of node.c || []) {
       if (c.t === 'd') walk(c);
       else if (c.k) keys.add(c.k);
     }
   };
-  for (const b of (m && m.batches) || []) walk(b.tree);
+  for (const batch of (manifest && manifest.batches) || []) walk(batch.tree);
   manifestCache.set(group, { keys, at: Date.now() });
   return keys;
 }
@@ -469,38 +469,39 @@ const t2IsProvincial = (name) => !T2_STAGE_ORDER.includes(String(name[0] || '').
  * @param {{c?: Array}} tree 集合的目录树
  * @returns {Array} 代表各场次的子目录节点；不是合集时返回空数组
  */
-function t2SceneDirs(tree) {
-  const kids = (tree && tree.c) || [];
-  const subdirs = kids.filter((c) => c.t === 'd');
+function t2SubgroupDirs(tree) {
+  const children = (tree && tree.c) || [];
+  const subdirs = children.filter((c) => c.t === 'd');
   // 根目录的「说明性文件」不算内容——合集常放一份 清单.md / README 记录各场信息，
   // 它的存在不代表主体资料在本层，不能因此判定「不是合集」。
   // 注意：中文后面不能跟 \b（汉字和 "." 之间不构成单词边界），只匹配前缀即可。
   const CONTENT = /\.(md|txt|json|yml|yaml)$/i;
   const README = /^(清单|说明|目录|README|readme|index)/i;
-  const rootFiles = kids.filter((c) =>
+  const rootFiles = children.filter((c) =>
     c.t === 'f' && !(CONTENT.test(c.n || '') && README.test(c.n || '')));
   if (rootFiles.length > 0) return [];
   const isSubjectDir = (name) => {
-    const m = /^(.*?)[（(]([^）)]*)[）)]\s*$/.exec(name);
-    const core = (m ? m[1] : name).trim();
+    const bracket = /^(.*?)[（(]([^）)]*)[）)]\s*$/.exec(name);
+    const core = (bracket ? bracket[1] : name).trim();
     if (!T2_SUBJECTS.includes(core)) return false;
-    const SCENE_HINT = /(\d{4}|届|考试|检测|联考|模拟|一模|二模|质检|期中|期末|月考|周考|调研)/;
-    return !(m && SCENE_HINT.test(m[2]));
+    // 「地理（省质检）」这种括号里带考试词的，是分科目录里再分场，仍算学科目录
+    const SUBGROUP_HINT = /(\d{4}|届|考试|检测|联考|模拟|一模|二模|质检|期中|期末|月考|周考|调研)/;
+    return !(bracket && SUBGROUP_HINT.test(bracket[2]));
   };
-  const scenes = subdirs.filter((sub) => !isSubjectDir(sub.n));
-  return scenes.length >= 2 ? scenes : [];
+  const subgroups = subdirs.filter((sub) => !isSubjectDir(sub.n));
+  return subgroups.length >= 2 ? subgroups : [];
 }
 
-/** 从文件名 + 祖先目录推断这一批里每个学科有没有试卷/答案。 */
-function t2BatchDet(tree, batchName, extraSubjects = []) {
-  const det = new Map();
+/** 从文件名 + 祖先目录推断这一批里每个学科有没有试卷/答案，返回 学科 → {paper, answer, listen}。 */
+function t2SubjectDetail(tree, batchName, extraSubjects = []) {
+  const subjectDetail = new Map();
   const files = [];
-  const walk = (n, dirs, siblings) => {
-    const kids = n.c || [];
-    const names = kids.map((c) => c.n);
-    for (const c of kids) {
-      if (c.t === 'd') walk(c, [...dirs, c.n], names);
-      else files.push({ name: c.n, dirs, siblings: names });
+  const walk = (node, ancestorDirs, siblingNames) => {
+    const children = node.c || [];
+    const names = children.map((c) => c.n);
+    for (const c of children) {
+      if (c.t === 'd') walk(c, [...ancestorDirs, c.n], names);
+      else files.push({ name: c.n, dirs: ancestorDirs, siblings: names });
     }
   };
   walk(tree || {}, [], []);
@@ -534,23 +535,23 @@ function t2BatchDet(tree, batchName, extraSubjects = []) {
     if (!isPaper && !isAnswer && !isListen && T2_DOC_EXT.test(file.name)) isPaper = true;
     if (!isPaper && !isAnswer && !isListen) continue;
     for (const subj of subjects) {
-      const cell = det.get(subj) || { paper: false, answer: false, listen: false };
+      const cell = subjectDetail.get(subj) || { paper: false, answer: false, listen: false };
       if (isPaper) cell.paper = true;
       if (isAnswer) cell.answer = true;
       // 听力只有英语/日语有意义（与前端 SUBJECTS[].listen 一致），其余科忽略
       if (isListen && (subj === '英语' || subj === '日语')) cell.listen = true;
-      det.set(subj, cell);
+      subjectDetail.set(subj, cell);
     }
   }
-  return det;
+  return subjectDetail;
 }
 
 /** 这一批是否「全科齐」。 */
 function t2BatchDone(tree, batchName, extraSubjects = []) {
-  const det = t2BatchDet(tree, batchName, extraSubjects);
-  const names = t2IsProvincial(batchName) ? ['语文', '数学', '英语'] : [...det.keys()];
+  const subjectDetail = t2SubjectDetail(tree, batchName, extraSubjects);
+  const names = t2IsProvincial(batchName) ? ['语文', '数学', '英语'] : [...subjectDetail.keys()];
   return names.length > 0 && names.every((n) => {
-    const cell = det.get(n);
+    const cell = subjectDetail.get(n);
     return Boolean(cell && cell.paper && cell.answer);
   });
 }
@@ -558,17 +559,17 @@ function t2BatchDone(tree, batchName, extraSubjects = []) {
 route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group], url) => {
   requireRead(req);
   group = safeGroup(group);
-  // expand=scenes：把「合集型」集合（如「浙江省11月9场联考」）里的各场次
-  // 摊平成独立条目，方便 Console / Bot 逐场看收集进度。
-  // 网页左树不传这个参数——它保留大文件夹，点箭头缩进展开各场次。
-  const expandScenes = url && url.searchParams.get('expand') === 'scenes';
+  // expand=subgroups：把「合集型」集合（如「浙江省11月9场联考」）里的各子组
+  // 摊平成独立条目，方便 Console / Bot 逐组看收集进度。
+  // 网页左树不传这个参数——它保留大文件夹，点箭头缩进展开各子组。
+  const expandSubgroups = url && url.searchParams.get('expand') === 'subgroups';
   const raw = await fsp.readFile(path.join(cfg.data, `${group}.json`), 'utf8').catch(() => null);
   if (!raw) throw new HttpError(404, '该分组的清单还没生成');
-  const m = JSON.parse(raw);
+  const manifest = JSON.parse(raw);
   const objects = await objectKeysCached();
   const freshCutoff = Date.now() - 8 * 86400000;
   const recent = [];
-  const batches = (m.batches || []).flatMap((b) => {
+  const batches = (manifest.batches || []).flatMap((b) => {
     // 统计 + 最近新增：对整棵子树走一遍。合集型父集合走下面的摊平分支，
     // 由每个子场次各自调用 walkSub 统计，所以这里的 walk 只给普通集合用。
     let online = 0;
@@ -584,19 +585,19 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group
       }
     };
 
-    // 合集型集合（「浙江省11月9场联考」这类）摊平：每场子目录各算一个集合。
-    // 只在带 expand=scenes 时生效——网页左树要保留大文件夹形式（点箭头缩进展开），
-    // Console / Bot 需要逐场看进度，所以它们显式带上这个参数。
-    const scenes = expandScenes ? t2SceneDirs(b.tree) : [];
-    if (scenes.length) {
-      return scenes.map((sub) => {
+    // 合集型集合（「浙江省11月9场联考」这类）摊平：每个子组各算一个集合。
+    // 只在带 expand=subgroups 时生效——网页左树要保留大文件夹形式（点箭头缩进展开），
+    // Console / Bot 需要逐组看进度，所以它们显式带上这个参数。
+    const subgroups = expandSubgroups ? t2SubgroupDirs(b.tree) : [];
+    if (subgroups.length) {
+      return subgroups.map((sub) => {
         const bytes = sumTreeBytes(sub);
         const files = countTreeFiles(sub);
-        // 这一场自己的在线文件数与最近新增（walk 会把新增塞进 recent，带上一场自己的路径前缀）
+        // 这个子组自己的在线文件数与最近新增（recent 里带上子组自己的路径前缀）
         let subOnline = 0;
-        const walkSub = (n, folder) => {
+        const walkSubgroup = (n, folder) => {
           for (const c of n.c || []) {
-            if (c.t === 'd') walkSub(c, `${folder}/${c.n}`);
+            if (c.t === 'd') walkSubgroup(c, `${folder}/${c.n}`);
             else {
               if (c.k && objects.has(c.k)) subOnline++;
               if (c.k && c.w && Date.parse(c.w) >= freshCutoff) {
@@ -605,13 +606,13 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group
             }
           }
         };
-        walkSub(sub, `${b.name}/${sub.n}`);
-        // 子场次只判「本场涉及的学科」是否试卷+答案配对，不套省外卷只看语数英的规则
+        walkSubgroup(sub, `${b.name}/${sub.n}`);
+        // 子组只判「本组涉及的学科」是否试卷+答案配对，不套省外卷只看语数英的规则
         const subCtx = T2_SUBJECTS.filter((x) => sub.n.includes(x));
-        const det = t2BatchDet(sub, sub.n, subCtx);
-        const subDone = det.size > 0 && [...det.values()].every((c) => c && c.paper && c.answer);
+        const subjectDetail = t2SubjectDetail(sub, sub.n, subCtx);
+        const subDone = subjectDetail.size > 0 && [...subjectDetail.values()].every((c) => c && c.paper && c.answer);
         return {
-          // 子场次名可能不含父合集名（「杭州一模…」），带上 parentName 便于调用方知道归属
+          // 子组名可能不含父合集名（「杭州一模…」），带上 parentName 便于调用方知道归属
           name: sub.n,
           parentName: b.name,
           stage: b.stage, type: b.type, date: b.date,
@@ -641,9 +642,9 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/index$/, async (req, res, [, group
   recent.length = Math.min(recent.length, 60);
   const onlineTotal = batches.reduce((n, b) => n + b.online, 0);
   json(res, 200, {
-    schema: m.schema, group: m.group, title: m.title,
-    totals: { ...(m.totals || {}), online: onlineTotal },
-    stages: m.stages, kinds: m.kinds, generatedAt: m.generatedAt,
+    schema: manifest.schema, group: manifest.group, title: manifest.title,
+    totals: { ...(manifest.totals || {}), online: onlineTotal },
+    stages: manifest.stages, kinds: manifest.kinds, generatedAt: manifest.generatedAt,
     batches, recent,
   }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
@@ -659,42 +660,42 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/matrix$/, async (req, res, [, grou
   group = safeGroup(group);
   const raw = await fsp.readFile(path.join(cfg.data, `${group}.json`), 'utf8').catch(() => null);
   if (!raw) throw new HttpError(404, '该分组的清单还没生成');
-  const m = JSON.parse(raw);
+  const manifest = JSON.parse(raw);
   const subjects = T2_SUBJECTS;
-  // 一批里若用子目录分了好几场（如「浙江9场联考」「省质检10个地市卷」），
-  // 直接汇总会把几场压成一行、看不出哪场没齐。这种情况拆成子行：
-  // 父行仍给出整体结论，children 里逐场给明细。
-  const packCells = (det) => subjects.map((name) => {
-    const cell = det.get(name);
+  // 一批里若用子目录分了好几个子组（如「浙江9场联考」「省质检10个地市卷」），
+  // 直接汇总会把它们压成一行、看不出哪个子组没齐。这种情况拆成子行：
+  // 父行仍给出整体结论，children 里逐个子组给明细。
+  const packCells = (subjectDetail) => subjects.map((name) => {
+    const cell = subjectDetail.get(name);
     // 每科一个 [试卷, 答案, 听力] 三元组压成一个整数（bit0 试卷 bit1 答案 bit2 听力）
     return (cell && cell.paper ? 1 : 0) | (cell && cell.answer ? 2 : 0) | (cell && cell.listen ? 4 : 0);
   });
-  const rows = (m.batches || []).map((b) => {
+  const rows = (manifest.batches || []).map((b) => {
     const tree = b.tree || {};
-    const det = t2BatchDet(tree, b.name);
+    const subjectDetail = t2SubjectDetail(tree, b.name);
     const row = {
       name: b.name,
       folderId: tree.folderId,
       provincial: t2IsProvincial(b.name),
       done: t2BatchDone(tree, b.name),
-      cells: packCells(det),
+      cells: packCells(subjectDetail),
     };
-    // 「子目录」的含义有两种，只有整批按场次/地区分包时才拆成子行——
-    // 判定规则集中在 t2SceneDirs()，index 接口的摊平用的是同一套。
-    const sceneDirs = t2SceneDirs(tree);
-    if (sceneDirs.length) {
-      row.children = sceneDirs.map((sub) => {
-        // 子场次自带学科上下文的可能性低，集合名不带进来，避免把父名里的学科灌进每一场
+    // 「子目录」的含义有两种，只有整批按子组/地区分包时才拆成子行——
+    // 判定规则集中在 t2SubgroupDirs()，index 接口的摊平用的是同一套。
+    const subgroupDirs = t2SubgroupDirs(tree);
+    if (subgroupDirs.length) {
+      row.children = subgroupDirs.map((sub) => {
+        // 子组自带学科上下文的可能性低，集合名不带进来，避免把父名里的学科灌进每个子组
         // 子目录名若直接是学科（「地理」「化学」），把它当学科上下文，
         // 否则子目录里那些不含学科名的文件（「答案（福州）.pdf」）会归属不到学科。
         const subCtx = T2_SUBJECTS.filter((name) => sub.n.includes(name));
-        const childDet = t2BatchDet(sub, sub.n, subCtx);
-        // 子场次是集合内部的一场比赛，不套「省外卷只看语数英」的规则
+        const childDetail = t2SubjectDetail(sub, sub.n, subCtx);
+        // 子组是集合内部的一场比赛，不套「省外卷只看语数英」的规则
         // （子目录叫「地理」时首字不是字母，会被误判成省外卷而永远不齐）。
-        // 判据统一用「本场涉及的学科都要试卷+答案配对」。
-        const childDone = childDet.size > 0
-          && [...childDet.keys()].every((name) => {
-            const cell = childDet.get(name);
+        // 判据统一用「本组涉及的学科都要试卷+答案配对」。
+        const childDone = childDetail.size > 0
+          && [...childDetail.keys()].every((name) => {
+            const cell = childDetail.get(name);
             return Boolean(cell && cell.paper && cell.answer);
           });
         return {
@@ -702,7 +703,7 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/matrix$/, async (req, res, [, grou
           folderId: sub.folderId,
           provincial: false,
           done: childDone,
-          cells: packCells(childDet),
+          cells: packCells(childDetail),
         };
       });
     }
@@ -711,17 +712,17 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/matrix$/, async (req, res, [, grou
   json(res, 200, { schema: m.schema, group: m.group, subjects, rows }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
-route('GET', /^\/api\/tree2\/groups\/([^/]+)\/batches\/([^/]+)$/, async (req, res, [, group, rawId]) => {
+route('GET', /^\/api\/tree2\/groups\/([^/]+)\/batches\/([^/]+)$/, async (req, res, [, group, rawBatchId]) => {
   requireRead(req);
   group = safeGroup(group);
-  let id = rawId;
-  try { id = decodeURIComponent(rawId); } catch { /* 原样用 */ }
-  const m = await readManifestFile(group).catch((error) => {
+  let id = rawBatchId;
+  try { id = decodeURIComponent(rawBatchId); } catch { /* 原样用 */ }
+  const manifest = await readManifestFile(group).catch((error) => {
     if (error.code === 'ENOENT') throw new HttpError(404, '该分组的清单还没生成');
     throw error;
   });
-  const batch = (m.batches || []).find((b) => (b.tree || {}).folderId === id)
-    || (m.batches || []).find((b) => b.name === id);
+  const batch = (manifest.batches || []).find((b) => (b.tree || {}).folderId === id)
+    || (manifest.batches || []).find((b) => b.name === id);
   if (!batch) throw new HttpError(404, '集合不存在或已移除');
   const objects = await objectKeysCached();
   const tree = batch.tree || {};
@@ -754,14 +755,14 @@ route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, group], url)
   const id = safeGroup(group);
   const q = (url.searchParams.get('q') || '').trim().toLowerCase();
   if (!q) throw new HttpError(400, '搜索词不能为空');
-  const m = await readManifestFile(id).catch((error) => {
+  const manifest = await readManifestFile(id).catch((error) => {
     if (error.code === 'ENOENT') throw new HttpError(404, '该分组的清单还没生成');
     throw error;
   });
   const objects = await objectKeysCached();
   const batches = [];
   let total = 0;
-  for (const b of m.batches || []) {
+  for (const b of manifest.batches || []) {
     // 返回值与「集合懒加载」接口同构（减掉 root 里的 s/m 字段），前端合并渲染零适配
     const walk = (n, pathPy) => {
       const here = pathPy + (n.p || '');
@@ -803,9 +804,9 @@ route('POST', /^\/api\/tree2\/favorites$/, async (req, res) => {
   const matched = new Set();
   for (const f of files) {
     const id = f.slice(0, -5);
-    const m = await readManifestFile(id).catch(() => null);
-    if (!m) continue;
-    for (const b of m.batches || []) {
+    const manifest = await readManifestFile(id).catch(() => null);
+    if (!manifest) continue;
+    for (const b of manifest.batches || []) {
       const walk = (n, pathStr) => {
         for (const c of n.c || []) {
           if (c.t === 'd') walk(c, `${pathStr}/${c.n}`);
@@ -1130,15 +1131,15 @@ async function keyMetaMap() {
   for (const f of files.filter((x) => x !== 'groups.json')) {
     // 非年份 id（如 2026高考.json）整名就是分组，不能用 slice(0,4) 截断——否则会把这类分组的文件全部漏掉
     const group = f.replace(/\.json$/, '');
-    const m = await readManifestFile(group).catch(() => null);
-    if (!m) continue;
+    const manifest = await readManifestFile(group).catch(() => null);
+    if (!manifest) continue;
     const walk = (n) => {
       for (const c of n.c || []) {
         if (c.t === 'd') walk(c);
         else if (c.k) map.set(c.k, { name: c.n, group: group });
       }
     };
-    for (const b of m.batches || []) walk(b.tree);
+    for (const b of manifest.batches || []) walk(b.tree);
   }
   keyMetaCache.set('all', { map, sig });
   return map;
@@ -2089,13 +2090,13 @@ route('POST', /^\/api\/tree2\/batch$/, async (req, res) => {
     const file = path.join(cfg.data, group + '.json');
     const raw = await fsp.readFile(file, 'utf8').catch(() => null);
     if (!raw) throw new HttpError(404, '该分组的清单还没生成');
-    const m = JSON.parse(raw);
-    m.batches = m.batches || [];
-    if (m.batches.some((b) => b.name === name)) return json(res, 200, { ok: true, created: false });
-    m.batches.push(newBatch(name));
-    m.batches.sort(sortNames);
-    recalcManifestStats(m); // 统一走共享实现（batch / attach / remove / rename 同款）
-    await writeJsonAtomic(file, m);
+    const manifest = JSON.parse(raw);
+    manifest.batches = manifest.batches || [];
+    if (manifest.batches.some((b) => b.name === name)) return json(res, 200, { ok: true, created: false });
+    manifest.batches.push(newBatch(name));
+    manifest.batches.sort(sortNames);
+    recalcManifestStats(manifest); // 统一走共享实现（batch / attach / remove / rename 同款）
+    await writeJsonAtomic(file, manifest);
     manifestCache.delete(group);
     json(res, 200, { ok: true, created: true, stage: t2StageOf(name) });
   });
@@ -2459,14 +2460,14 @@ async function tree2Handler(req, res) {
         return await serveStatic(req, res, `/tree2${url.pathname}`);
       }
     }
-    for (const r of router) {
+    for (const entry of router) {
       // HEAD 按 GET 处理：<audio preload="metadata">、下载器的探测、CORS 预检都会先发 HEAD，
       // 只认 GET 的话它们一律拿 404，音频就播不了、下载器也不认。
       const method = req.method === 'HEAD' ? 'GET' : req.method;
-      if (r.method !== method) continue;
-      const m = r.re.exec(url.pathname);
-      if (!m) continue;
-      return await r.fn(req, res, m, url);
+      if (entry.method !== method) continue;
+      const match = entry.re.exec(url.pathname);
+      if (!match) continue;
+      return await entry.fn(req, res, match, url);
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
       const pathname = /^(?:\/vendor\/|\/js\/(?:theme|preview|wmf-view)\.js$)/.test(url.pathname) ? `/tree2${url.pathname}` : url.pathname;

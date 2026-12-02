@@ -522,6 +522,42 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(full.body.batches[0].tree.c[0].c[0].o, 1, '整份清单也带在线标记');
   });
 
+  await t.test('subgroups: expand=subgroups flattens a collection, old expand=scenes is gone', async () => {
+    const group = '2037';
+    // 合集型集合：根目录只有说明文件，内容全在 3 个子组里
+    const sub = (name, fileName) => ({ t: 'd', n: name, folderId: `1111-${name}`, c: [
+      { t: 'f', n: fileName, s: 4, h: 'e'.repeat(64), k: `ee/${'e'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' },
+    ] });
+    await writeFile(join(data, group + '.json'), JSON.stringify({
+      group, title: '子组测试',
+      batches: [{ name: '某省11月联考', stage: 'L', type: '合集', tree: { n: '某省11月联考', t: 'd', folderId: '2222', c: [
+        { t: 'f', n: '清单.md', s: 2, h: 'f'.repeat(64), k: `ff/${'f'.repeat(64)}.md`, e: '.md', w: '2026-11-30' },
+        sub('甲市一模', '数学.pdf'), sub('乙市一模', '语文.pdf'), sub('丙市一模', '英语.pdf'),
+      ] } }],
+    }));
+
+    // 默认不摊平：网页左树要的大文件夹形态
+    const flat = await api(`groups/${group}/index`);
+    assert.equal(flat.status, 200);
+    assert.equal(flat.body.batches.length, 1, '不传参数时保留大文件夹');
+    assert.equal(flat.body.batches[0].name, '某省11月联考');
+
+    // expand=subgroups 摊平成 3 条，每条带 parentName
+    const expanded = await api(`groups/${group}/index?expand=subgroups`);
+    assert.equal(expanded.status, 200);
+    assert.equal(expanded.body.batches.length, 3, '子组各算一条');
+    assert.deepEqual(expanded.body.batches.map((b) => b.name).sort(), ['丙市一模', '乙市一模', '甲市一模']);
+    for (const b of expanded.body.batches) {
+      assert.equal(b.parentName, '某省11月联考', '子组要知道自己属于哪个合集');
+      assert.equal(b.files, 1);
+    }
+
+    // 旧参数名已移除（不保留兼容别名）
+    const legacy = await api(`groups/${group}/index?expand=scenes`);
+    assert.equal(legacy.status, 200);
+    assert.equal(legacy.body.batches.length, 1, 'expand=scenes 不再生效');
+  });
+
   await t.test('server search: pinyin chain, pruning, online flag, empty q, unknown group', async () => {
     const group = '2035';
     const hash = 'd'.repeat(64);
