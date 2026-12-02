@@ -197,9 +197,16 @@ function parentPath(p) {
   return b && !isSoloStage(b.stage) ? stagePath(b.stage) : '';
 }
 
-/** 某阶段下是否只有一个集合（此时不再把阶段当独立一层展示）。 */
+/**
+ * 某阶段下是否只有一个集合（此时不再把阶段当独立一层展示）。
+ *
+ * 例外：Z 是「分类标记」而不是「时间阶段」（Z【英语】/Z【数学】表示学科专练），
+ * 即使当前只有 1 个集合也必须保留「冲刺卷」这层——否则用户看不出它属于哪类，
+ * 而且和 2026 届（Z 有 6 个集合，正常显示分组）表现不一致。
+ */
 function isSoloStage(s) {
   if (!state.manifest) return false;
+  if (s === 'Z') return false;
   return state.manifest.batches.filter((b) => b.stage === s).length === 1;
 }
 
