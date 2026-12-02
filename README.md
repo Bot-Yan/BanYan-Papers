@@ -123,22 +123,113 @@ storage/tree2/
 
 全部带 CORS，`OPTIONS` 预检直接放行。
 
-### 清单与元信息
+**分类方式是「谁需要凭证」，不是「属于哪个功能」**——同一个功能的不同接口权限可能不同
+（例如 `POST /favorites` 是公开读、`GET /stats` 却要管理口令）。三档权限：
+
+| 标记 | 含义 | 触发条件 |
+|---|---|---|
+| 🔓 公开 | 无需任何凭证 | 默认即如此 |
+| 🔑 读 | 默认公开；服务端以 `--private` 启动时需口令 | `cfg.privateRead` |
+| 🔐 写 | 设置了 `TREE2_TOKEN` 即需 `Authorization: Bearer <token>` 或 `X-Tree2-Token` | `cfg.token` |
+
+> 「读」档在公开部署下等同于公开。「写」档里有两个 **GET** 接口（`/stats`、`/shortlink` 列表）
+> 因为它们暴露管理数据——**不要按方法判断权限**。
+
+### 1. 清单与导航（🔑 读）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/tree2/groups` | 分组索引（`public/tree2/data/groups.json`） |
 | GET | `/api/tree2/groups/:group` | 该分组的完整清单 |
 | GET | `/api/tree2/groups/:group/index` | 预计算的导航索引（含集合完成标记 `done`） |
-| GET | `/api/tree2/groups/:group/index?expand=scenes` | 同上，但把**合集型集合**摊平成各场次（见下） |
-| GET | `/api/tree2/groups/:group/matrix` | 覆盖矩阵接口 |
-| GET | `/api/tree2/groups/:group/batches/:id` | 单个集合详情 |
-| GET | `/api/tree2/search/:group` | 站内搜索 |
-| GET | `/api/tree2/stats` | 统计信息 |
-| GET | `/api/tree2/site` | 站点运行时配置（备案号等） |
-| GET | `/api/tree2/health` | 自检：存储路径、清单数、已入库对象数 |
+| GET | `/api/tree2/groups/:group/index?expand=subgroups` | 同上，但把**子组**摊平成独立集合（见下） |
+| GET | `/api/tree2/groups/:group/matrix` | 学科覆盖矩阵：每集合 × 每科目的 [试卷/答案/听力] 三位标记 |
+| GET | `/api/tree2/groups/:group/batches/:id` | 单个集合子树；`:id` 接受 **folderId 或集合名** |
+| GET | `/api/tree2/search/:group?q=` | 站内搜索（文件名 + 拼音首字母链） |
 
-### 合集型集合（`expand=scenes`）
+### 2. 收藏与入库探测（🔑 读）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/tree2/favorites` | 收藏反查：提交内容 key 列表（≤500），返回命中条目。用 POST 只因 key 列表放 URL 太长 |
+| GET | `/api/tree2/storage/:group` | 该分组哪些存储键已有真实字节（只算本分组的，不串组） |
+| GET | `/api/tree2/files/:group?h=<sha256>` | 秒传探测：内容是否已在库，返回 `{exists, key}` |
+
+### 3. 文件字节读写
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/tree2/files/:group?k=<key>&n=<name>` | 🔑 读 | 读文件，支持 Range（图片/音频可拖动播放）；`?download=1` 走附件下载 |
+| GET | `/api/tree2/zip/<分组>/<路径>` | 🔑 读 | 整个文件夹打包成 zip 下载 |
+| PUT | `/api/tree2/files/:group/part?k=<key>&i=0&n=3` | 🔐 写 | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传） |
+| POST | `/api/tree2/files/:group/commit` | 🔐 写 | 合并分片 → 校验 sha256 → 落成 key，顺带写进清单 |
+
+> 同一路径 `/api/tree2/files/:group`，**带 `k=` 是读、带 `h=` 是探测**，权限档不同，别混。
+
+### 4. 目录整理（🔐 写）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/tree2/arrange` | 整理：预览与执行共用一组参数，带 `revision` 校验 |
+| POST | `/api/tree2/rename` | 改名 |
+| POST | `/api/tree2/remove` | 下架（含引用检查与对象回收） |
+| POST | `/api/tree2/batch` | 新建集合（已存在则 `created:false`） |
+
+### 5. 管理数据（🔐 写，注意是 GET）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/tree2/stats` | 访问/下载排行前 50，**管理数据，跟写接口同一把口令** |
+| GET | `/api/tree2/shortlink` | 列出短链（不含 pin 原文） |
+| POST | `/api/tree2/shortlink` | 生成/复用短链，返回 `{code, pin, url, expiresAt, reused}` |
+| DELETE | `/api/tree2/shortlink/<短码>` | 吊销短链 |
+
+### 6. 对外分享页（🔓 公开，链接即凭证）
+
+分享链接**必须**在无口令下可访问——收件人没有管理口令，`/s/` 是全局唯一绕过鉴权的一档。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/s/<存储键>` | 分享落地页（确定性链接）；音频已注册黑胶页则 302 到 `/music/share/<id>` |
+| GET | `/s/<短码>` | 短链落地页，不带 `pin` 出提取码页 |
+
+> 注意 `/d/` 目录分享**不在此列**，它走「读」档（见上一节的说明）：短链页自带提取码、
+> 有效期与尝试次数限制，而 `/d/` 只认路径/ID。`--private` 模式下 `/s/` 仍公开，`/d/` 变私有。
+
+### 7. 目录分享页（🔑 读）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/d/id/<分组>/<folderId>` | 目录分享（稳定 ID，改名不失效） |
+| GET | `/d/<分组>/<路径>` | 目录分享（按路径，改名会断） |
+
+### 8. 音频与 Navidrome（🔑 读，播放脚本除外）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/tree2/navidrome` | 🔑 读 | Navidrome 配置 |
+| GET | `/api/tree2/nd-share` | 🔑 读 | Navidrome 分享页 |
+| GET | `/api/tree2/vinyl/:group/:track` | 🔑 读 | 黑胶播放页 |
+| GET | `/api/tree2/vinyl/:group/share/:type/:track` | 🔑 读 | 黑胶页内嵌的分享/封面资源，`:type` 取 `s` / `d` / `img` |
+| GET | `/api/tree2/vinyl/playlist.js` | 🔓 公开 | 播放列表脚本（页面 `<script>` 引入，不能带凭证） |
+
+### 9. 运维（🔓 公开）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/tree2/health` | 自检：存储路径、清单数、已入库对象数 |
+| GET | `/api/tree2/site` | 站点运行时配置（备案号等） |
+| GET | `/` | 服务自带索引页（列出各分组与常用接口） |
+
+### 鉴权机制说明
+
+设置了 `TREE2_TOKEN` 后，**写操作**必须带 `Authorization: Bearer <token>` 或 `X-Tree2-Token`；
+读操作默认公开（和站点一致），要私有化启动时加 `--private`（此时读也要口令，但 `/s/` 分享页除外）。
+后端代理转发时可以带 `X-Tree2-Actor`，会写进 `uplog` 便于审计。
+
+### 子组（subgroup）
+
+**子组 = 集合内部再分的一层，只在接口层摊平，网页不摊平。** 名称统一用 `subgroup`（不用「场次/scene」）。
 
 有些集合是把一批独立考试打包在一起，父集合只是个壳，内容全在各子目录里：
 
@@ -150,14 +241,18 @@ storage/tree2/
 └── 清单.md
 ```
 
-**网页**保留这个大文件夹，点箭头在左树里缩进展开各场次（数据本来就在，接口不用改）。
-**Console / Bot** 需要逐场看收集进度，请求时带 `?expand=scenes`：
+两者的差别：
+
+| | 网页左树 | Console / Bot |
+|---|---|---|
+| 形态 | 保留大文件夹，点箭头缩进展开各子组 | **摊平**成独立集合 |
+| 触发 | 不传参数 | 显式带 `?expand=subgroups` |
 
 ```bash
-GET /api/tree2/groups/2027/index?expand=scenes
+GET /api/tree2/groups/2027/index?expand=subgroups
 ```
 
-返回的 `batches` 会把这 9 场各算一条，每条带自己的 `files` / `dirs` / `bytes` /
+返回的 `batches` 会把每个子组各算一条，每条带自己的 `files` / `dirs` / `bytes` /
 `online` / `done`，并多一个 `parentName` 标明出处：
 
 ```json
@@ -165,61 +260,15 @@ GET /api/tree2/groups/2027/index?expand=scenes
   "files": 6, "done": true, "folderId": "…", "path": "浙江省11月…/杭州一模" }
 ```
 
-**判定为合集的条件**（`t2SceneDirs()`，`matrix` 接口用的是同一套）：
+**判定哪些子目录算子组**（`t2SubgroupDirs()`，`matrix` 接口用的是同一套）：
 
 1. 根目录下没有**内容文件**——有资料文件说明主体在本层，子目录只是补充；
-   但 `清单.md` / `README` 这类说明性文件不算（合集常放一份清单记录各场信息）
+   但 `清单.md` / `README` 这类说明性文件不算（合集常放一份清单记录各子组信息）
 2. 子目录数量 ≥ 2——只有一个子目录时拆开等于把名字换一遍
-3. 子目录名不是纯学科分类（`地理`、`化学` 这种是分科，不是分场）
+3. 子目录名不是纯学科分类（`地理`、`化学` 这种是分科，不是子组）
 
 反例：「A1 福州一检 / 数学（重庆八中模拟二）」——周考借用了别的卷子，
 主体仍在本批根目录，不会被拆。
-
-### 文件读写
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/tree2/files/:group?k=<key>&n=<name>` | 读文件，支持 Range（图片/音频可拖动播放）；`?download=1` 走附件下载 |
-| GET | `/api/tree2/files/:group?h=<sha256>` | 秒传探测：内容是否已在库，返回 `{exists, key}` |
-| GET | `/api/tree2/storage/:group` | 该分组哪些存储键已有真实字节 |
-| PUT | `/api/tree2/files/:group/part?k=<key>&i=0&n=3` | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传） |
-| POST | `/api/tree2/files/:group/commit` | 合并分片 → 校验 sha256 → 落成 key，顺带写进清单 |
-
-### 目录操作
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| POST | `/api/tree2/arrange` | 整理：预览与执行共用一组参数，带 `revision` 校验 |
-| POST | `/api/tree2/rename` | 改名 |
-| POST | `/api/tree2/remove` | 下架（含引用检查与对象回收） |
-| POST | `/api/tree2/batch` | 集合级操作 |
-| POST | `/api/tree2/favorites` | 收藏 |
-
-### 分享与下载
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| POST | `/api/tree2/shortlink` | 生成/复用短链，返回 `{code, pin, url, expiresAt, reused}` |
-| GET | `/api/tree2/shortlink` | 列出短链（不含 pin 原文） |
-| DELETE | `/api/tree2/shortlink/<短码>` | 吊销短链 |
-| GET | `/s/<存储键>` | 分享落地页（确定性链接）；音频已注册黑胶页则 302 到 `/music/share/<id>` |
-| GET | `/s/<短码>` | 短链落地页，不带 `pin` 出提取码页 |
-| GET | `/d/id/<分组>/<folderId>` | 目录分享（稳定 ID，改名不失效） |
-| GET | `/d/<分组>/<路径>` | 目录分享（按路径） |
-| GET | `/api/tree2/zip/<分组>/<路径>` | 打包下载 |
-
-### 音频与 Navidrome
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/tree2/navidrome` | Navidrome 配置 |
-| GET | `/api/tree2/nd-share` | Navidrome 分享页 |
-| GET | `/api/tree2/vinyl/:group/:track` | 黑胶播放页 |
-| GET | `/api/tree2/vinyl/playlist.js` | 播放列表脚本 |
-
-### 鉴权
-
-设置了 `TREE2_TOKEN` 后，**写操作**必须带 `Authorization: Bearer <token>` 或 `X-Tree2-Token`；读操作默认公开（和站点一致），要私有化启动时加 `--private`。
 
 ---
 
