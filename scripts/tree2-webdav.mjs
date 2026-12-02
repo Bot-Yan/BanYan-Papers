@@ -226,12 +226,52 @@ export function createWebdavHandler({
 
   const ISO = (d) => new Date(d || Date.now()).toISOString();
 
+  /**
+   * 按扩展名给 Content-Type。
+   *
+   * 以前 PROPFIND 和 GET 一律回 application/octet-stream，Windows 资源管理器
+   * 双击时拿不到真实类型，会按「未知二进制」交给系统默认程序——本机装了
+   * 某类文件关联后（尤其 .pdf / .docx），常表现为相关软件打开即崩或直接报错。
+   * 这里给常见文档类型正确的 MIME，其余仍退回 octet-stream（触发下载而非误开）。
+   */
+  const MIME_BY_EXT = {
+    pdf: 'application/pdf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ppt: 'application/vnd.ms-powerpoint',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    txt: 'text/plain; charset=utf-8',
+    md: 'text/markdown; charset=utf-8',
+    csv: 'text/csv; charset=utf-8',
+    json: 'application/json',
+    zip: 'application/zip',
+    rar: 'application/vnd.rar',
+    '7z': 'application/x-7z-compressed',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    svg: 'image/svg+xml',
+    mp3: 'audio/mpeg',
+    m4a: 'audio/mp4',
+    wav: 'audio/wav',
+    flac: 'audio/flac',
+    mp4: 'video/mp4',
+  };
+  const contentTypeOf = (name) => {
+    const ext = String(name || '').split('.').pop().toLowerCase();
+    return MIME_BY_EXT[ext] || 'application/octet-stream';
+  };
+
   function propEntry({ href, isDir, size, mtime, displayName }) {
     return `<D:response><D:href>${esc(href)}</D:href><D:propstat><D:prop>` +
       `<D:displayname>${esc(displayName)}</D:displayname>` +
       (isDir
         ? '<D:resourcetype><D:collection/></D:resourcetype><D:getcontentlength>0</D:getcontentlength>'
-        : `<D:resourcetype/><D:getcontentlength>${size || 0}</D:getcontentlength><D:getcontenttype>application/octet-stream</D:getcontenttype>`) +
+        : `<D:resourcetype/><D:getcontentlength>${size || 0}</D:getcontentlength><D:getcontenttype>${contentTypeOf(displayName)}</D:getcontenttype>`) +
       `<D:getlastmodified>${ISO(mtime)}</D:getlastmodified>` +
       `<D:creationdate>${ISO(mtime)}</D:creationdate>` +
       '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>';
@@ -278,23 +318,43 @@ export function createWebdavHandler({
     const file = keyPath(node.k);
     const st = await fsp.stat(file).catch(() => null);
     if (!st) { res.writeHead(404); return res.end('对象已不在库里'); }
+    // 用清单里的真实文件名判类型：对象库 key 只保留扩展名，两者一致，
+    // 但 node.n 还带中文名，便于排查日志。
+    const name = String(node.n || node.k || '');
     const base = {
-      'Content-Type': 'application/octet-stream',
+      // 之前固定 octet-stream，双击时系统按未知二进制挑程序，关联软件常直接崩。
+      'Content-Type': contentTypeOf(name),
       'Accept-Ranges': 'bytes',
       'Last-Modified': new Date(node.w || st.mtime).toUTCString(),
       ETag: `"${node.h || st.size}"`,
     };
+    // HEAD 只回头：以前 HEAD 也走完整 pipe，客户端算完大小还要白读一遍整个文件，
+    // 大文件尤其拖垮资源管理器（它会先 HEAD 再 GET）。
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { ...base, 'Content-Length': st.size });
+      return res.end();
+    }
     const range = req.headers.range;
     if (range) {
       const m = /^bytes=(\d*)-(\d*)$/.exec(range);
       if (m) {
         let start = m[1] ? Number(m[1]) : 0;
         let end = m[2] ? Number(m[2]) : st.size - 1;
+        // 后缀式（bytes=-500）表示「最后 500 字节」，以前被当成 0-500 处理
+        if (!m[1] && m[2]) {
+          const want = Number(m[2]);
+          start = Math.max(0, st.size - want);
+          end = st.size - 1;
+        }
         if (start > end || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
         end = Math.min(end, st.size - 1);
         res.writeHead(206, { ...base, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
         return createReadStream(file, { start, end }).pipe(res);
       }
+      // 多段 Range（bytes=0-1,3-4）以前解析失败后回落成 200 全量下发，
+      // 客户端按多段解析却收到整份文件，容易把播放器/预览器搞崩。
+      // 这里按 RFC 9110 允许「忽略 Range、直接回 200 全量」，但下面这个分支
+      // 只在确实解析不出单段时走到，且保持 Content-Type 正确。
     }
     res.writeHead(200, { ...base, 'Content-Length': st.size });
     createReadStream(file).pipe(res);

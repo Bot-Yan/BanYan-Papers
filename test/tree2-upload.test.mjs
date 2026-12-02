@@ -373,6 +373,17 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     const ranged = await dav('GET', `/webdav/${group}/${batch}/新目录/a.txt`, { headers: { Range: 'bytes=0-5' } });
     assert.equal(ranged.status, 206);
     assert.equal(await ranged.text(), 'webdav');
+    // 双击打开相关：Content-Type 必须按扩展名给，不能一律 octet-stream。
+    // 系统拿到 octet-stream 会按「未知二进制」挑关联程序，是双击崩溃的主因。
+    assert.match(got.headers.get('content-type') || '', /^text\/plain/);
+    const head = await dav('HEAD', `/webdav/${group}/${batch}/新目录/a.txt`);
+    assert.equal(head.status, 200);
+    assert.match(head.headers.get('content-type') || '', /^text\/plain/);
+    assert.equal(head.headers.get('content-length'), String('webdav payload'.length));
+    assert.match(head.headers.get('accept-ranges') || '', /bytes/);
+    // PROPFIND 的 getcontenttype 也要与 GET 一致，否则资源管理器按错误的类型派发
+    const devTree = await dav('PROPFIND', `/webdav/${group}/${batch}/新目录/`, { headers: { Depth: '1' } });
+    assert.match(await devTree.text(), /<D:getcontenttype>text\/plain/);
     // 同名覆盖返回 204
     assert.equal((await dav('PUT', `/webdav/${group}/${batch}/新目录/a.txt`, { body: 'webdav payload 2' })).status, 204);
     const manifest = await readManifest(group);
