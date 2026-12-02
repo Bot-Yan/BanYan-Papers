@@ -384,6 +384,10 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     // PROPFIND 的 getcontenttype 也要与 GET 一致，否则资源管理器按错误的类型派发
     const devTree = await dav('PROPFIND', `/webdav/${group}/${batch}/新目录/`, { headers: { Depth: '1' } });
     assert.match(await devTree.text(), /<D:getcontenttype>text\/plain/);
+    // 读缓存：GET 之后对象应在 store/webdav-cache 留一份。
+    // 客户端虚拟盘（RaiDrive/Dokan）打开 PDF 会反复随机 Range 读，缓存到本地盘能显著降低延迟。
+    const cached = await readdir(join(store, 'webdav-cache')).catch(() => []);
+    assert.equal(cached.filter((f) => f.endsWith('.txt')).length, 1, 'GET 后应产生 WebDAV 读缓存');
     // 同名覆盖返回 204
     assert.equal((await dav('PUT', `/webdav/${group}/${batch}/新目录/a.txt`, { body: 'webdav payload 2' })).status, 204);
     const manifest = await readManifest(group);

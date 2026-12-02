@@ -113,6 +113,9 @@ function parseArgs(argv) {
     token: process.env.TREE2_TOKEN || '',
     privateRead: false,
     maxPart: 8 * 1024 * 1024,
+    // WebDAV 读缓存上限（MB）。设 0 关闭。客户端虚拟盘打开大 PDF 时随机读很重，
+    // 缓存一份在本地盘能显著降低延迟，详见 tree2-webdav.mjs 的 cachePathFor。
+    webdavCacheMb: Number(process.env.TREE2_WEBDAV_CACHE_MB || 512),
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -125,8 +128,9 @@ function parseArgs(argv) {
     else if (a === '--allow-origin') o.allowOrigin = next().split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--token') o.token = next();
     else if (a === '--private') o.privateRead = true;
+    else if (a === '--webdav-cache-mb') o.webdavCacheMb = Number(next());
     else if (a === '--help' || a === '-h') {
-      console.log('用法见文件头部注释：--port --host --root --store --data --allow-origin --token --private');
+      console.log('用法见文件头部注释：--port --host --root --store --data --allow-origin --token --private --webdav-cache-mb');
       process.exit(0);
     }
   }
@@ -2426,6 +2430,13 @@ const webdav = createWebdavHandler({
   visitorUser: process.env.TREE2_VISITOR_USER || '',
   collectGarbage,   // 删除后回收无引用对象（全库引用检查）
   ingestPush,       // 与主服务共用推送队列：WebDAV 上传也要通知群里
+  // WebDAV 读缓存：客户端（RaiDrive 等虚拟盘）打开大 PDF 时会反复随机 Range 读，
+  // 每次都回对象库开销太大，WPS 等到崩。缓存一份在本地盘，随机读就变成普通本地读。
+  // 放在 store 旁边（与对象库同盘同权限），不污染 web 根；容量按 LRU 淘汰，
+  // 可用 TREE2_WEBDAV_CACHE_MB 调整，设 0 关闭。
+  // 注意：测试用临时 store，缓存自然落到临时目录，不会在仓库里留垃圾。
+  readCacheDir: cfg.webdavCacheMb > 0 ? path.join(cfg.store, 'webdav-cache') : '',
+  readCacheBytes: cfg.webdavCacheMb * 1024 * 1024,
   stageOf: t2StageOf,
   typeOf: t2TypeOf,
   log: (m) => console.log(m),

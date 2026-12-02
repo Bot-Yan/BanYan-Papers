@@ -57,6 +57,8 @@ export function createWebdavHandler({
   visitorUser,    // 可选：同上（TREE2_VISITOR_USER）
   collectGarbage, // 可选：删除后回收无引用对象（由主服务注入，做全库引用检查）
   ingestPush,     // 可选：入库推送队列（主服务注入），WebDAV 上传后也要通知
+  readCacheDir,   // 可选：WebDAV 读缓存目录。设了才启用「本地读缓存」（见下）
+  readCacheBytes = 512 * 1024 * 1024, // 读缓存容量上限，默认 512MB；超出按 LRU 淘汰
   stageOf = (name) => (/^[ABCDEFGHZ]/i.test(name) ? name.slice(0, 1).toUpperCase() : '省外'),
   typeOf = () => '考试',
   groupLabel = (y) => String(y),
@@ -312,12 +314,108 @@ export function createWebdavHandler({
     res.end(body);
   }
 
+  /**
+   * WebDAV 读缓存：按内容键把文件在服务端本地留一份。
+   *
+   * 为什么需要：RaiDrive 这类客户端（Dokan 虚拟盘）打开 PDF 时不做整文件落地，
+   * WPS 会按 PDF 规范反复跳到文件末尾读 xref 等结构。这些随机 Range 请求每次都
+   * 到对象库重新 stat + 开流，40MB 的文件在客户端侧实测要 30 秒以上，WPS 的缓冲
+   * 被击穿后就崩。把文件在服务端本地留一份，随机读变成普通本地读，问题消失。
+   *
+   * 实现要点：
+   * - 用内容键（sha256 路径）做文件名，内容寻址，天然不会读到旧内容；
+   * - 写入走「临时文件 + rename」，并发请求不会读到写了一半的文件；
+   * - 按容量上限做 LRU 淘汰（记录 atime，淘汰最久未用的），避免撑爆磁盘；
+   * - 关闭缓存（不传 readCacheDir）时行为与以前完全一致。
+   */
+  const cacheRoot = readCacheDir ? path.resolve(readCacheDir) : null;
+  const cacheKeyOf = (key) => path.join(cacheRoot, key.replace(/\//g, '__'));
+  const cacheInFlight = new Map(); // 同一个键的并发填充共用一次落盘
+  let cacheBytes = 0;
+
+  /** 统计缓存当前占用（启动时算一次，之后增量维护）。 */
+  async function cacheScan() {
+    if (!cacheRoot) return;
+    let total = 0;
+    for (const entry of await fsp.readdir(cacheRoot, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isFile() || entry.name.endsWith('.tmp')) continue;
+      const st = await fsp.stat(path.join(cacheRoot, entry.name)).catch(() => null);
+      if (st) total += st.size;
+    }
+    cacheBytes = total;
+  }
+
+  /** LRU 淘汰：按访问时间最旧的先删，直到降到上限以下。 */
+  async function cacheEvict() {
+    if (!cacheRoot || cacheBytes <= readCacheBytes) return;
+    const entries = [];
+    for (const entry of await fsp.readdir(cacheRoot, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isFile() || entry.name.endsWith('.tmp')) continue;
+      const full = path.join(cacheRoot, entry.name);
+      const st = await fsp.stat(full).catch(() => null);
+      if (st) entries.push({ full, size: st.size, at: st.atimeMs || st.mtimeMs });
+    }
+    entries.sort((a, b) => a.at - b.at);
+    for (const e of entries) {
+      if (cacheBytes <= readCacheBytes) break;
+      // 留 10% 余量，避免每来一个文件就淘汰一次
+      if (cacheBytes <= readCacheBytes * 0.9) break;
+      await fsp.unlink(e.full).catch(() => {});
+      cacheBytes -= e.size;
+    }
+  }
+
+  /**
+   * 返回一个可读的本地路径：命中缓存直接用，未命中先从对象库复制一份。
+   * 缓存不可用时退回原对象路径（行为等同没开缓存）。
+   */
+  async function cachePathFor(key, sourceFile) {
+    if (!cacheRoot) return sourceFile;
+    const dest = cacheKeyOf(key);
+    const hit = await fsp.stat(dest).catch(() => null);
+    if (hit && hit.isFile()) {
+      // 刷新 atime 供 LRU 排序；不 await 失败也无所谓
+      const now = new Date();
+      fsp.utimes(dest, now, now).catch(() => {});
+      return dest;
+    }
+    const pending = cacheInFlight.get(key);
+    if (pending) return pending;
+    const task = (async () => {
+      try {
+        await fsp.mkdir(cacheRoot, { recursive: true });
+        // 临时文件带随机后缀：两个客户端同时要同一个文件时不会互相踩
+        const tmp = `${dest}.${randomUUID()}.tmp`;
+        await pipeline(createReadStream(sourceFile), createWriteStream(tmp));
+        await fsp.rename(tmp, dest);
+        const st = await fsp.stat(dest);
+        cacheBytes += st.size;
+        // 超上限就淘汰，放到后台做，别拖慢这次请求
+        cacheEvict().catch((e) => log(`[webdav] 读缓存淘汰失败：${e.message}`));
+        return dest;
+      } catch (e) {
+        // 缓存失败不能影响读：清掉半成品，回退到对象库
+        log(`[webdav] 读缓存写入失败 ${key}：${e.message}`);
+        return sourceFile;
+      } finally {
+        cacheInFlight.delete(key);
+      }
+    })();
+    cacheInFlight.set(key, task);
+    return task;
+  }
+
+  if (cacheRoot) cacheScan().catch((e) => log(`[webdav] 读缓存初始化失败：${e.message}`));
+
   async function handleGet(req, res, target) {
     const node = target.node;
     if (!node.k) { res.writeHead(404); return res.end('这个条目没有对应的文件内容'); }
-    const file = keyPath(node.k);
-    const st = await fsp.stat(file).catch(() => null);
-    if (!st) { res.writeHead(404); return res.end('对象已不在库里'); }
+    const sourceFile = keyPath(node.k);
+    const sourceStat = await fsp.stat(sourceFile).catch(() => null);
+    if (!sourceStat) { res.writeHead(404); return res.end('对象已不在库里'); }
+    // 走读缓存：第一次请求把整份文件落到本地，之后的 Range（PDF 的随机读）全走本地盘。
+    const file = await cachePathFor(node.k, sourceFile);
+    const st = await fsp.stat(file).catch(() => sourceStat);
     // 用清单里的真实文件名判类型：对象库 key 只保留扩展名，两者一致，
     // 但 node.n 还带中文名，便于排查日志。
     const name = String(node.n || node.k || '');
