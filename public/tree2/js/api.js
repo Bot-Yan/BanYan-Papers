@@ -90,34 +90,42 @@ async function request(path, { method = 'GET', body, signal, timeout = 15000 } =
   // 地址指错时请求会一直挂着，页面就永远停在"正在读取"。给个上限，宁可报错也别装死。
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
-  if (signal) signal.addEventListener('abort', () => ctl.abort(), { once: true });
-  let res;
+  const onAbort = () => ctl.abort();
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  const timeoutErr = () => new ApiError(0, `资料服务 ${apiOriginLabel()} 没有响应（${Math.round(timeout / 1000)} 秒超时）`);
   try {
-    res = await fetch(`${apiBase()}${path}`, {
-      method,
-      headers,
-      body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
-      signal: ctl.signal,
-      // 不写 cookie：站点是静态的，写操作靠 Bearer 口令鉴权，避免第三方站点借 cookie 上传
-      credentials: 'omit',
-      cache: 'no-cache',
-    });
-  } catch (e) {
-    if (signal && signal.aborted) throw e;
-    if (e.name === 'AbortError' || ctl.signal.aborted) throw new ApiError(0, `资料服务 ${apiOriginLabel()} 没有响应（${Math.round(timeout / 1000)} 秒超时）`);
-    throw new ApiError(0, `连接不上资料服务 ${apiOriginLabel()}，请检查网络或稍后再试`);
+    let res;
+    let text;
+    try {
+      res = await fetch(`${apiBase()}${path}`, {
+        method,
+        headers,
+        body: body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
+        signal: ctl.signal,
+        // 不写 cookie：站点是静态的，写操作靠 Bearer 口令鉴权，避免第三方站点借 cookie 上传
+        credentials: 'omit',
+        cache: 'no-cache',
+      });
+      // 读响应体也要在超时范围内：旧写法在拿到响应头后就 clearTimeout，
+      // 于是服务端回了头却卡住不回 body 时（慢清单、被反代挂住），页面会无限等下去。
+      text = await res.text();
+    } catch (e) {
+      if (signal && signal.aborted) throw e; // 调用方主动取消，原样抛出
+      if (e.name === 'AbortError' || ctl.signal.aborted) throw timeoutErr();
+      throw new ApiError(0, `连接不上资料服务 ${apiOriginLabel()}，请检查网络或稍后再试`);
+    }
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      /* 非 JSON */
+    }
+    if (!res.ok) throw new ApiError(res.status, (data && (data.error || data.message)) || `服务返回 ${res.status}`);
+    return data;
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
   }
-  const text = await res.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    /* 非 JSON */
-  }
-  if (!res.ok) throw new ApiError(res.status, (data && (data.error || data.message)) || `服务返回 ${res.status}`);
-  return data;
 }
 
 // ---------------------------------------------------------------- 清单

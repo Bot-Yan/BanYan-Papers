@@ -1,6 +1,6 @@
 // tree2 Service Worker：可安装 + 离线浏览目录（文件字节仍需联网）
 // 清单/页面网络优先（发布后学生立刻看到新版），静态资源缓存优先（秒开）
-const CACHE = 'tree2-pwa-v12';
+const CACHE = 'tree2-pwa-v13';
 // js/css 不进 SHELL：页面引用它们时都带 ?v= 版本参数（js/app.js?v=…），预缓存的
 // 无版本路径是不同的缓存键，永远命中不了，等于白白多下载一份。版本化资源的
 // 更新靠改 ?v=（缓存优先策略下新请求键不同，自然拿到新文件）。
@@ -52,9 +52,21 @@ self.addEventListener('fetch', (e) => {
         .catch(async () => await caches.match(req) || Response.error()),
     );
   } else {
-    // 静态资源缓存优先
+    // 静态资源缓存优先。只缓存「成功且允许缓存」的响应：
+    // 旧写法无条件 put，一次 404/500（部署中途、nginx 回退到 HTML）会被长期钉在缓存里，
+    // 用户之后一直拿到坏的 app.js；no-store/private 同样不该落盘。
     e.respondWith(
-      caches.match(req).then((hit) => hit || fetch(req).then((r) => { const cp = r.clone(); caches.open(CACHE).then((c) => c.put(req, cp)); return r; })),
+      caches.match(req).then((hit) => {
+        if (hit) return hit;
+        return fetch(req).then((r) => {
+          const restricted = /\b(?:no-store|private)\b/i.test(r.headers.get('Cache-Control') || '');
+          if (r.ok && !restricted) {
+            const cp = r.clone();
+            e.waitUntil(caches.open(CACHE).then((c) => c.put(req, cp)).catch(() => {}));
+          }
+          return r;
+        });
+      }),
     );
   }
 });

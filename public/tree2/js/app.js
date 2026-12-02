@@ -304,6 +304,9 @@ async function ensureSearch(group, q) {
   if (pending) return pending;
   const task = (async () => {
     const data = await searchGroup(group, q);
+    // 请求期间可能已经切到别的分组：那时 state.manifest 是另一份索引，
+    // 把这些集合的剪枝结果写进去会把旧分组的命中混进新分组的目录树。
+    if (String(state.query.s) !== String(group) || !state.manifest) return;
     for (const b of state.manifest.batches) {
       // 无条件暂存现状（含还没懒加载、tree.c 为 undefined 的集合），退出搜索时原样还原
       b.treeStash = b.tree.c;
@@ -598,16 +601,21 @@ function renderSiteHome() {
 }
 
 async function openGroup(id) {
-  state.query.s = String(id);
-  state.group = state.groups.find((s) => String(s.id) === String(id)) || { id: String(id), title: `${id} 届` };
+  const target = String(id);
+  // 先只取数据、不碰全局状态：切分组是并发的，2026 的清单可能比 2027 后回来。
+  // 旧写法在 await 前就写 state.query.s / state.group，后到的响应会把 manifest 换成旧分组的，
+  // 结果顶栏高亮 2027、目录树是 2026、入库状态又来自 2027。这里等数据到手再一次性提交。
+  let index;
   try {
     // 首屏只拉轻量索引（集合名单 + 计数 + 最近新增），点开哪个集合再拉哪个集合
-    state.manifest = await loadGroupIndex(state.query.s);
+    index = await loadGroupIndex(target);
   } catch (e) {
-    state.manifest = null;
     // 往上抛，让 boot() 统一处理——否则后面 renderGroups/renderAll 会在没有清单的状态下空跑
     throw new Error(`该分组的清单还没生成：${e.message}`);
   }
+  state.query.s = target;
+  state.group = state.groups.find((s) => String(s.id) === target) || { id: target, title: `${target} 届` };
+  state.manifest = index;
   // 只展开 URL 里指定的那层；不再默认展开第一个集合——
   // A1 一旦自动展开就会铺开三十多个文件，后面的集合全被挤到屏幕外。
   state.open = new Set(state.query.p ? [state.query.p] : []);
@@ -651,15 +659,19 @@ function renderGroups() {
 
 async function switchGroup(id) {
   if (String(id) === state.query.s) return;
-  state.open = new Set();
+  const want = String(id);
   leaveSiteHome();
   try {
-    await openGroup(id);
+    await openGroup(want);
   } catch (e) {
     // 服务重启/网络抖动时给句话，别静默得像按钮坏了
-    toast(`切换到 ${id} 分组失败：${e.message || e}`, true);
+    toast(`切换到 ${want} 分组失败：${e.message || e}`, true);
     return;
   }
+  // 连点两个分组时，先发的那个可能后回来：它已经落地了就不再往下走，
+  // 否则会把后发分组刚渲染好的界面又改回旧的。
+  if (state.query.s !== want) return;
+  state.open = new Set();
   state.query.p = '';
   writeUrl(false);
   renderAll();
@@ -980,6 +992,7 @@ function renderSearchResults(main) {
   const q = state.query.q.trim().toLowerCase();
   const kind = state.query.k;
   const hits = [];
+  // 拼音链逐层累加：集合自己的 p + 目录的 p + 文件的 p（fzyj ← A2福州一检 里的文件）
   const walk = (node, pathStr, pathPy) => {
     for (const c of node.c || []) {
       if (c.t === 'd') walk(c, pathStr ? pathStr + '/' + c.n : c.n, pathPy + (c.p || ''));
@@ -1161,7 +1174,7 @@ function renderFolder(main, path, node, focusFile) {
       <button class="t2-btn" type="button" data-act="zip-folder" title="整个文件夹打包成 zip 下载">打包下载</button>
       <span class="t2-grow"></span>
       <select class="t2-sort" data-sort aria-label="排序">
-        <option value="date"${state.sort === 'date' || state.sort === 'tree' ? ' selected' : ''}>按修改日期</option>
+        <option value="date"${state.sort === 'date' || state.sort === 'tree' ? ' selected' : ''}>按入库日期</option>
         <option value="name"${state.sort === 'name' ? ' selected' : ''}>按文件名</option>
         <option value="size"${state.sort === 'size' ? ' selected' : ''}>按体积</option>
       </select>
@@ -1211,7 +1224,7 @@ function fileRow(file, parent, focus, group) {
       <div class="t2-file-sub">
         <span>${esc(kindLabel(k))}</span><span>${fmtSize(file.s)}</span>
         <span class="t2-file-path">${esc(parent || '/')}</span>
-        ${online ? '<span class="t2-tag ok">已入库 · 可预览</span>' : '<span class="t2-tag wait">未入库</span>'}
+        ${online ? `<span class="t2-tag ok">${canRender(file.n) ? '已入库 · 可预览' : '已入库 · 仅下载'}</span>` : '<span class="t2-tag wait">未入库</span>'}
         ${isNewFile(file) ? '<span class="t2-tag new">新</span>' : ''}
       </div>
     </div>
@@ -1418,10 +1431,14 @@ function restoreViewer() {
 // ---- 收藏夹（localStorage，无需登录） ----
 const FAV_LS = 'tree2.fav';
 const favSet = new Set();
+// 读取整段包在 try 里：JSON.parse 放在 try 外时，本地存了一个非 JSON 的值
+// （旧版本写的、别的脚本写坏、隐私模式写一半）会在模块初始化阶段直接抛错，
+// 整个 app.js 加载失败——收藏一处坏了，整站白屏。
 try {
-  const saved = JSON.parse(localStorage.getItem(FAV_LS) || '[]');
+  const raw = localStorage.getItem(FAV_LS);
+  const saved = raw ? JSON.parse(raw) : [];
   if (Array.isArray(saved)) for (const key of saved) if (typeof key === 'string') favSet.add(key);
-} catch { /* 无可用收藏记录 */ }
+} catch { /* 无可用收藏记录：当作空收藏继续启动 */ }
 const favHas = (k) => favSet.has(k);
 function favToggle(k) {
   if (favSet.has(k)) favSet.delete(k);
@@ -1660,12 +1677,15 @@ function wire() {
       return;
     }
     if (!state.manifest || String(state.group?.id) !== state.query.s) {
+      const want = state.query.s;
       try {
-        await openGroup(state.query.s);
+        await openGroup(want);
       } catch (e) {
-        toast(`切换到 ${state.query.s} 分组失败：${e.message || e}`, true);
+        toast(`切换到 ${want} 分组失败：${e.message || e}`, true);
         return;
       }
+      // 后退/前进连着按：这份清单已经不是地址栏要的那个分组了，丢弃
+      if (state.query.s !== want) return;
     }
     leaveSiteHome();
     renderAll();
