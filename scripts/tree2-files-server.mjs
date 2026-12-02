@@ -382,15 +382,15 @@ const countTreeDirs = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? cou
 const sumTreeBytes = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? sumTreeBytes(c) : c.s || 0), 0);
 
 /** 写盘前统一重算：每个集合的 files/dirs/bytes + 全部分组 totals。 */
-function recalcManifestStats(m) {
-  for (const b of m.batches || []) {
+function recalcManifestStats(manifest) {
+  for (const b of manifest.batches || []) {
     b.files = countTreeFiles(b.tree);
     b.dirs = countTreeDirs(b.tree);
     b.bytes = sumTreeBytes(b.tree);
   }
-  m.totals = m.totals || {};
-  m.totals.files = (m.batches || []).reduce((n, b) => n + b.files, 0);
-  m.totals.bytes = (m.batches || []).reduce((n, b) => n + b.bytes, 0);
+  manifest.totals = manifest.totals || {};
+  manifest.totals.files = (manifest.batches || []).reduce((n, b) => n + b.files, 0);
+  manifest.totals.bytes = (manifest.batches || []).reduce((n, b) => n + b.bytes, 0);
 }
 
 // ---------------------------------------------------------------- 接口：清单
@@ -709,7 +709,7 @@ route('GET', /^\/api\/tree2\/groups\/([^/]+)\/matrix$/, async (req, res, [, grou
     }
     return row;
   });
-  json(res, 200, { schema: m.schema, group: m.group, subjects, rows }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+  json(res, 200, { schema: manifest.schema, group: manifest.group, subjects, rows }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
 route('GET', /^\/api\/tree2\/groups\/([^/]+)\/batches\/([^/]+)$/, async (req, res, [, group, rawBatchId]) => {
@@ -2183,16 +2183,16 @@ function newBatch(name) {
   };
 }
 
-async function attachToManifest(group, m, key, body, actor, uploadKind) {
+async function attachToManifest(group, manifest, key, body, actor, uploadKind) {
   const file = path.join(cfg.data, `${group}.json`);
   const { folder: segs, name, size } = body;
   const ext = (/\.([a-z0-9]{1,8})$/i.exec(name) || [, ''])[1].toLowerCase();
-  m.batches ||= [];
-  let batch = m.batches.find(b => b.name === segs[0]);
+  manifest.batches ||= [];
+  let batch = manifest.batches.find(b => b.name === segs[0]);
   if (!batch) {
     batch = newBatch(segs[0]);
-    m.batches.push(batch);
-    m.batches.sort(sortNames);
+    manifest.batches.push(batch);
+    manifest.batches.sort(sortNames);
   }
   let parent = batch.tree;
   for (const segment of segs.slice(1)) {
@@ -2217,8 +2217,8 @@ async function attachToManifest(group, m, key, body, actor, uploadKind) {
   if (batch) batch.subj = [...new Set([...(batch.subj || []), ...T2_SUBJECTS.filter((s) => name.includes(s))])];
 
   // 更新统计，页面刷新后数字对得上
-  recalcManifestStats(m);
-  m.totals.uniqueFiles = null;
+  recalcManifestStats(manifest);
+  manifest.totals.uniqueFiles = null;
 
   // 入库成功：排队一条推送事件（具体怎么发在 tree2-ingest-push.mjs 里）
   const notification = changed

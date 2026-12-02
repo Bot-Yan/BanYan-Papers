@@ -489,6 +489,49 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.ok(dir.c.some(r => r.n === '内部'), '子目录仍要在清单里');
   });
 
+  await t.test('matrix: 200 with rows and subgroup children (rename regression guard)', async () => {
+    // 这条盯的是一次真实事故：把 const m 改名成 manifest 时，matrix 末尾的
+    // m.schema / m.group 漏改，接口直接 500。此前 matrix 没有任何测试覆盖。
+    const group = '2038';
+    const ctx = (name) => ({ t: 'd', n: name, c: [
+      { t: 'f', n: `${name}试卷.pdf`, s: 4, h: 'a'.repeat(64), k: `aa/${'a'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' },
+      { t: 'f', n: `${name}答案.pdf`, s: 4, h: 'b'.repeat(64), k: `bb/${'b'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' },
+    ] });
+    await writeFile(join(data, group + '.json'), JSON.stringify({
+      schema: 'tree2/1', group, title: '矩阵测试',
+      batches: [
+        // 普通集合：两科试卷+答案齐
+        { name: 'L1 普通考试', stage: 'L', type: '考试', tree: { n: 'L1 普通考试', t: 'd', folderId: 'box1', c: [
+          { t: 'f', n: '语文试卷.pdf', s: 4, h: 'c'.repeat(64), k: `cc/${'c'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' },
+          { t: 'f', n: '语文答案.pdf', s: 4, h: 'd'.repeat(64), k: `dd/${'d'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' },
+        ] } },
+        // 合集型：根目录只有说明文件，内容在各子组里 → 应拆出 children
+        // 子组名不能用纯学科（数学/英语 会被 isSubjectDir 判为分科目录，本来就该不拆）
+        { name: '某省9场联考', stage: 'L', type: '合集', tree: { n: '某省9场联考', t: 'd', folderId: 'box2', c: [
+          { t: 'f', n: '清单.md', s: 2, h: 'e'.repeat(64), k: `ee/${'e'.repeat(64)}.md`, e: '.md', w: '2026-11-30' },
+          ctx('杭州一模'), ctx('温州一模'),
+        ] } },
+      ],
+    }));
+
+    const res = await api(`groups/${group}/matrix`);
+    assert.equal(res.status, 200, 'matrix 不能 500');
+    assert.equal(res.body.group, group, '响应要带上 group');
+    assert.equal(res.body.schema, 'tree2/1', '响应要带上 schema');
+    assert.equal(res.body.rows.length, 2);
+
+    const plain = res.body.rows.find((r) => r.name === 'L1 普通考试');
+    assert.ok(plain.cells.length > 0, '每行要有学科格子');
+    assert.equal(plain.children, undefined, '普通集合不拆子行');
+
+    const coll = res.body.rows.find((r) => r.name === '某省9场联考');
+    assert.equal(coll.children.length, 2, '合集型要拆出子组');
+    assert.deepEqual(new Set(coll.children.map((c) => c.name)), new Set(['杭州一模', '温州一模']));
+    // 子组目录名里没有学科（「杭州一模」），文件也不含学科名 → 无法判断齐全，done 应为 false。
+    // 这条同时锁住「不会因为算不出学科就误判成齐全」。
+    assert.ok(coll.children.every((c) => c.done === false), '学科不明的子组不应判为 done');
+  });
+
   await t.test('lazy catalogue: index, per-batch subtree and online flags', async () => {
     const group = '2033';
     const hash = 'c'.repeat(64);
