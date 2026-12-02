@@ -24,10 +24,37 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { Writable } from 'node:stream';
 // 目录身份的唯一实现：主服务、WebDAV、离线重扫共用，避免各写一份后不一致
 import { assignFolderIds } from './tree2-folders.mjs';
 
 const XML = 'application/xml; charset=utf-8';
+
+/**
+ * 软件副产物文件名（Office 锁文件、系统元数据、半截下载）。
+ *
+ * WPS/Office 打开文档会在同目录写 `~$文件名.docx`，WebDAV 客户端会把它当普通文件
+ * 上传；macOS 会写 `._xxx`，Windows 资源管理器会写 `Thumbs.db`/`desktop.ini`。
+ * 这些既不该进资料清单，也不该触发「新资料入库」推送。
+ *
+ * 与 tree2-ingest-push.mjs 的 TRANSIENT_FILE 保持同一套规则：
+ * 推送层再挡一次，是为了不漏掉主服务的上传接口那条路径。
+ */
+const TRANSIENT_NAME = [
+  /^~\$/,                    // Office/WPS 锁文件
+  /^\.~lock\./,              // LibreOffice 锁文件
+  /^\._/,                    // macOS 资源分支
+  /^\.DS_Store$/i,           // macOS 目录元数据
+  /^(?:Thumbs\.db|desktop\.ini)$/i, // Windows 目录元数据
+  /\.(?:tmp|part|crdownload|download)$/i, // 浏览器/下载器半成品
+];
+const isTransientName = (name) => {
+  const base = String(name || '').split('/').pop();
+  return Boolean(base) && TRANSIENT_NAME.some((re) => re.test(base));
+};
+
+/** 丢弃写入内容用的接收器：临时文件也要把请求体读完，否则客户端会报连接错误。 */
+const devNullSink = () => new Writable({ write(chunk, encoding, callback) { callback(); } });
 
 /** 新建集合节点（与主服务 newBatch 同结构：名字推导 stage/type/date + 空目录树）。 */
 function newBatch({ name, stageOf, typeOf }) {
@@ -467,6 +494,16 @@ export function createWebdavHandler({
     const fileName = segs[segs.length - 1];
     if (badSeg(fileName)) { res.writeHead(400); return res.end('文件名不合法'); }
 
+    // Office/WPS 打开文档会在同目录生成锁文件（~$xxx.docx），系统元数据（._xxx、
+    // Thumbs.db）同理。它们是软件副产物，不该出现在资料清单里，也不该推送。
+    // 这里直接收下但**不写清单**：客户端拿到 201 保持行为正常，资料库保持干净。
+    // （历史遗留的这类条目在 2026-12-02 一次性清理过，见 HANDOFF。）
+    if (isTransientName(fileName)) {
+      await pipeline(req, devNullSink()).catch(() => {});
+      res.writeHead(201, { 'Content-Length': '0' });
+      return res.end();
+    }
+
     // 请求体先流式落盘（不在内存里攒整份文件），边写边算 sha256。
     const tmp = path.join(objectsDir, '..', `.dav-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}.tmp`);
     const hash = createHash('sha256');
@@ -551,7 +588,9 @@ export function createWebdavHandler({
           batchId: batch.tree.folderId,
           batch: batch.name,
           name: fileName,
-          origin: 'admin',
+          // 按实际身份标记来源：以前写死 'admin'，导致顾客/访客上传也显示「管理员上传」。
+          // enqueue 内部会把 'admin' 映射成 staff、其余映射成 guest。
+          origin: role,
           key,
           folder: segs.slice(1, -1),
         }).catch((error) => log(`[webdav] 入库推送排队失败：${error.message}`));

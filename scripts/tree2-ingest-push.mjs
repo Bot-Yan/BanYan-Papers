@@ -26,6 +26,29 @@ const SEND_TIMEOUT_MS = 8000;
 const POLL_INTERVAL_MS = 5000;
 
 /**
+ * 不该推送的「文件」——它们是软件运行时的副产物，不是用户放进来的资料。
+ *
+ * 最典型的坑：用 WPS/Office 打开一份文档时，会同目录生成 `~$文件名.docx`
+ * 这样的锁文件；WebDAV 把它当普通文件收下，于是群里收到一条
+ * 「新资料入库：~$理答案】…docx」的假通知（2026-12-02 线上实际发生）。
+ *
+ * 这些文件本身仍允许写入（保留现场、不干扰客户端行为），只是**不推送**。
+ */
+const TRANSIENT_FILE = [
+  /^~\$/,                    // Office/WPS 锁文件 ~$xxx.docx
+  /^\.~lock\./,              // LibreOffice 锁文件 .~lock.xxx#
+  /^\._/,                    // macOS 资源分支 ._xxx
+  /^\.DS_Store$/i,           // macOS 目录元数据
+  /^(?:Thumbs\.db|desktop\.ini)$/i, // Windows 目录元数据
+  /\.(?:tmp|part|crdownload|download)$/i, // 浏览器/下载器半成品
+];
+const isTransientFile = (name) => {
+  const base = String(name || '').split('/').pop();
+  if (!base) return true;
+  return TRANSIENT_FILE.some((pattern) => pattern.test(base));
+};
+
+/**
  * 读配置。只在两者都没通过环境变量给出时才读文件。
  * @param {string} sharesDir
  * @returns {Promise<{token?: string, origin?: string}>}
@@ -98,6 +121,9 @@ export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, rea
    */
   async function enqueue({ group, batchId, batch, name, origin, key, folder }) {
     if (!enabled() || !/^20\d{2}$/.test(String(group))) return undefined;
+    // 软件副产物（WPS 锁文件 ~$xxx、macOS ._xxx、半截下载等）不推送，
+    // 否则群里会被「新资料入库：~$…docx」这类假通知刷屏。见 TRANSIENT_FILE。
+    if (isTransientFile(name)) return undefined;
     const at = new Date().toISOString();
     const eventId = crypto.randomUUID();
     const file = path.join(directory, `${Date.now()}-${eventId}.json`);

@@ -395,6 +395,16 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(node.s, 'webdav payload 2'.length);
     // 对象确实落到对象库
     assert.equal((await stat(join(store, 'objects', node.k))).size, node.s);
+    // 软件副产物（Office/WPS 锁文件等）可以上传成功，但不能进清单、不能推送。
+    // 线上实际事故：WPS 打开文档生成的 ~$xxx.docx 被当资料入库并推送了通知。
+    const lockPut = await dav('PUT', `/webdav/${group}/${batch}/新目录/~$锁文件.docx`, { body: 'lock payload' });
+    assert.equal(lockPut.status, 201, '锁文件上传要成功，否则会干扰 WPS 保存');
+    const afterLock = (await readManifest(group)).batches[0].tree.c.find(r => r.n === '新目录').c;
+    assert.equal(afterLock.some((r) => r.n.startsWith('~$')), false, '锁文件不能出现在清单里');
+    // macOS 元数据同理
+    await dav('PUT', `/webdav/${group}/${batch}/新目录/._资源分支`, { body: 'x' });
+    assert.equal((await readManifest(group)).batches[0].tree.c.find(r => r.n === '新目录').c
+      .some((r) => r.n === '._资源分支'), false, '._ 文件不能出现在清单里');
     // DELETE 后对象被回收
     assert.equal((await dav('DELETE', `/webdav/${group}/${batch}/新目录/a.txt`)).status, 204);
     await assert.rejects(stat(join(store, 'objects', node.k)), { code: 'ENOENT' });
