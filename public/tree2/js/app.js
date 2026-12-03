@@ -160,7 +160,8 @@ function stageNode(s) {
     t: 'd',
     stage: s,
     note: meta.note || '',
-    c: batches.map((b) => b.tree),
+    // 子节点是批次根，把 files 一并挂上去：懒加载时前端要靠它显示数量
+    c: batches.map((b) => ({ ...b.tree, files: b.files, online: b.online })),
   };
 }
 
@@ -711,13 +712,20 @@ function renderTree() {
       byStage.get(k).push(b);
     }
     for (const [s, batches] of byStage) {
-      if (batches.length === 1) {
+      // 「单集合阶段」的判定必须走 isSoloStage()，不能只看 batches.length：
+      // Z 是分类标记（学科专练），即使只有一个集合也要保留「Z 阶段」这层，
+      // 否则它会像普通集合一样摆在根上，和 A/B/C 的层级不一致。
+      if (isSoloStage(s)) {
         const b = batches[0];
-        list.appendChild(renderNode(b.tree, b.tree.n, 1, countFiles(b.tree), false));
+        // 计数用服务端预计算的 batchFiles（索引里就有），不要用 countFiles(b.tree)：
+        // 后者只数已加载的子节点，懒加载下没点开过的批次一律显示 0。
+        list.appendChild(renderNode(b.tree, b.tree.n, 1, batchFileCount(b), false));
         continue;
       }
       const sn = stageNode(s);
-      list.appendChild(renderNode(sn, stagePath(s), 1, countFiles(sn), false));
+      // 阶段行的计数 = 其下所有批次的文件总和，同样取自索引，不依赖懒加载
+      const total = batches.reduce((n, b) => n + batchFileCount(b), 0);
+      list.appendChild(renderNode(sn, stagePath(s), 1, total, false));
     }
   }
   if (!list.children.length) list.innerHTML = `<div class="t2-empty">没有匹配的文件${q ? `：「${esc(state.query.q)}」` : ''}</div>`;
@@ -734,6 +742,25 @@ function renderTree() {
 
 function countFiles(node) {
   return (node.c || []).reduce((n, c) => n + (c.t === 'f' ? 1 : countFiles(c)), 0);
+}
+
+/**
+ * 批次的文件数：优先用索引里服务端算好的 files，懒加载状态下才拿得到准确值。
+ *
+ * countFiles() 只数 node.c 里已加载的节点，而索引接口返回的批次默认**不带子树**
+ * （tree.c 是 undefined，展开时才拉）。所以左树在没点开过任何批次时，
+ * 每个阶段/集合后面全是 0 —— 看起来像「资料库是空的」。
+ */
+function batchFileCount(batch) {
+  if (!batch) return 0;
+  if (typeof batch.files === 'number') return batch.files;
+  // 兜底：闭包里传进来的是 tree 节点时，按名字回索引里找
+  const name = batch.n || (batch.tree && batch.tree.n);
+  const hit = state.manifest && state.manifest.batches
+    ? state.manifest.batches.find((x) => x.name === name || (x.tree && x.tree.n === name))
+    : null;
+  if (hit && typeof hit.files === 'number') return hit.files;
+  return countFiles(batch.tree || batch);
 }
 
 /**
@@ -838,7 +865,9 @@ function renderNode(node, path, depth, count, needFilter) {
         const q = state.query.q.trim().toLowerCase();
         const kind = state.query.k;
         for (const c of node.c || []) {
-          const m = needFilter ? matchNode(c, q, kind) : { files: c.t === 'd' ? countFiles(c) : 1 };
+          // 目录节点的计数同样别用 countFiles：阶段下的子节点就是批次根，
+          // 懒加载没展开时它的 c 是 undefined，countFiles 会给出 0。
+          const m = needFilter ? matchNode(c, q, kind) : { files: c.t === 'd' ? batchFileCount(c) : 1 };
           if (!m) continue;
           kids.appendChild(c.t === 'd' ? renderNode(c, childPath(path, c), depth + 1, m.files, needFilter) : renderFileNode(c, path));
         }

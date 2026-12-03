@@ -42,6 +42,77 @@ const __fileRows = [];
 const __origFileRow = fileRow;
 fileRow = (f, p, ...rest) => { __fileRows.push({ file: f, path: p }); return __origFileRow(f, p, ...rest); };
 `;
+
+/**
+ * 驱动 renderTree() 的辅助：把渲染结果收集成可断言的扁平结构。
+ *
+ * 必须真的跑 renderTree，而不是只调内部辅助函数——线上那个 Z 穿透的 bug 就出在
+ * renderTree 的入口分支里，只测辅助函数会漏掉。
+ */
+const HELPERS = `
+function makeEl(tag) {
+  const el = {
+    tagName: tag || 'div', innerHTML: '', textContent: '', className: '', id: '',
+    dataset: {}, style: {}, hidden: false, children: [], parentElement: null,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener() {}, removeEventListener() {}, setAttribute() {}, getAttribute: () => null,
+    removeAttribute() {}, closest: () => null, focus() {},
+    append() { for (const a of arguments) this.children.push(a); },
+    appendChild(c) { this.children.push(c); return c; },
+    remove() {}, replaceChildren() {},
+    querySelector: () => null, querySelectorAll: () => [], matches: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+  };
+  return el;
+}
+
+/** 递归收集某个元素下 t2-name 的文本（左树每行的标题）。 */
+function collectNames(el, out = []) {
+  if (!el || typeof el !== 'object') return out;
+  const html = String(el.innerHTML || '');
+  const m = html.match(/t2-name[^>]*>([^<]*)</);
+  if (m) out.push(m[1]);
+  for (const c of el.children || []) collectNames(c, out);
+  return out;
+}
+
+/** 递归收集某个元素下 t2-count 的文本（左树每行的计数）。 */
+function collectCounts(el, out = []) {
+  if (!el || typeof el !== 'object') return out;
+  const html = String(el.innerHTML || '');
+  const m = html.match(/t2-count">([^<]*)</);
+  if (m) out.push(m[1]);
+  for (const c of el.children || []) collectCounts(c, out);
+  return out;
+}
+
+/** 跑一次 renderTree，返回假 #tree 宿主。 */
+function renderTreeToHost() {
+  const host = makeEl('div');
+  host.id = 'tree';
+  const prev = globalThis.document;
+  globalThis.document = {
+    ...prev,
+    createElement: makeEl,
+    querySelector: (sel) => (sel === '#tree' ? host : makeEl()),
+    getElementById: (id) => (id === 'tree' ? host : null),
+  };
+  renderTree();
+  globalThis.document = prev;
+  return host;
+}
+
+const topLevelLabels = (host) => collectNames(host);
+const topLevelCounts = (host) => collectCounts(host);
+`;
+
+/** 模块顶部会用到 window 的事件与 matchMedia，补上最小实现。 */
+const WINDOW_STUB = `
+if (typeof globalThis.addEventListener !== 'function') {
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+}
+`;
 /** 最小 DOM 桩：够模块初始化与 renderAll/renderSearchResults 跑，不需要真实渲染。 */
 const makeElement = () => {
   const e = {
@@ -101,7 +172,7 @@ async function loadApp({ groups = [], manifestFor, pref = {} }) {
   const file = join(dir, 'app-under-test.mjs');
   await writeFile(
     file,
-    `${STUBS}\n${body}\n${PATCH}\nexport const __t = { state, openGroup, switchGroup, renderSearchResults, matchNode, go, get fileRows() { return __fileRows; } };\n`,
+    `${WINDOW_STUB}\n${STUBS}\n${body}\n${PATCH}\n${HELPERS}\nexport const __t = { state, openGroup, switchGroup, renderSearchResults, matchNode, go, isSoloStage, batchFileCount, renderTreeToHost, topLevelLabels, topLevelCounts, get fileRows() { return __fileRows; } };\n`,
     'utf8',
   );
   const mod = await import(pathToFileURL(file).href);
@@ -136,8 +207,7 @@ test('并发切分组：清单与当前分组始终一致，不被晚到的旧�
   }
 });
 
-test('搜索：集合级拼音（tree.p）在右侧结果里也能命中', async () => {
-  // 说明：审查 #10 说左树有命中、右侧 0 条。经核对 HEAD 的 renderSearchResults，
+test('搜索：集合级拼音（tree.p）在右侧结果里也能命中', async () => {  // 说明：审查 #10 说左树有命中、右侧 0 条。经核对 HEAD 的 renderSearchResults，
   // 它的 walk 逐层累加 pathPy，集合拼音并未丢失——这条测试防的是「以后有人把它改坏」，
   // 不是「复现并修复了旧 bug」。左侧对集合用的是 matchNode(b.tree, q, kind) 不带 pathPy，
   // 右侧改成显式带上 tree.p，两边口径在这份用例里一致。
@@ -164,6 +234,80 @@ test('搜索：集合级拼音（tree.p）在右侧结果里也能命中', async
     });
     assert.equal(t.fileRows.length, 1, '右侧应列出 1 条');
     assert.equal(t.fileRows[0].file.n, '语文答案.pdf');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Z 阶段和 A/B/C 一样是父组：即使只有 1 个集合也不穿透', async () => {
+  // 2026-12-03 线上现象：左树里 A/B/C 显示成「A · 八月 · 开学考」这种父组，
+  // 而 Z 直接显示成集合名「Z【英语】湖南华东师大附中…」，层级不一致。
+  // 根因：renderTree() 判断穿透时只看 batches.length === 1，绕过了 isSoloStage() 的 Z 例外。
+  //
+  // 这条测试必须走 renderTree()，不能只调 isSoloStage()——
+  // 只调辅助函数的话，就算渲染入口退回 batches.length === 1 也测不出来。
+  const manifest = {
+    group: '2027', title: '2027',
+    stages: { A: { name: '八月 · 开学考' }, Z: { name: '冲刺卷' } },
+    batches: [
+      { name: 'A1 莆田一检', stage: 'A', files: 22, tree: { n: 'A1 莆田一检', t: 'd', folderId: 'a1' } },
+      { name: 'A2 福州一检', stage: 'A', files: 24, tree: { n: 'A2 福州一检', t: 'd', folderId: 'a2' } },
+      { name: 'Z【英语】湖南华东师大附中', stage: 'Z', files: 0, tree: { n: 'Z【英语】湖南华东师大附中', t: 'd', folderId: 'z1' } },
+    ],
+  };
+  const { t, cleanup } = await loadApp({
+    groups: [{ id: '2027', title: '2027' }],
+    manifestFor: async () => manifest,
+  });
+  try {
+    t.state.manifest = manifest;
+    t.state.query = { s: '2027', p: '', q: '', k: '', fav: '' };
+
+    const host = t.renderTreeToHost();
+    const labels = t.topLevelLabels(host);
+
+    // Z 必须是「Z · 冲刺卷」这样的阶段行，而不是集合名
+    assert.ok(labels.some((l) => l.includes('冲刺卷')), `Z 应显示为阶段行，实际: ${JSON.stringify(labels)}`);
+    assert.equal(labels.some((l) => l.includes('湖南华东师大附中')), false,
+      `Z 不该被穿透成集合名，实际: ${JSON.stringify(labels)}`);
+    // A 有两个集合，本来就该是阶段行
+    assert.ok(labels.some((l) => l.includes('八月')), `A 应显示为阶段行，实际: ${JSON.stringify(labels)}`);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('左树计数：懒加载未展开时也要显示索引里的文件数', async () => {
+  // 之前用 countFiles(b.tree)，而索引返回的批次默认不带子树（tree.c 为 undefined），
+  // 于是没点开过任何批次时，所有阶段后面都是 0，看起来像资料库是空的。
+  //
+  // 关键：测试数据必须模拟真实的懒加载状态 —— 批次有 files 数，但 tree.c 不存在。
+  // 如果给 tree 造一堆子节点，countFiles 也能算出数来，变异就测不出来了。
+  const manifest = {
+    group: '2027', title: '2027',
+    stages: { A: { name: '八月' }, B: { name: '十月' } },
+    batches: [
+      // A 有两个条目：走「阶段行」分支（计数 = 各条目之和），不是单集合穿透分支。
+      // 只给每个阶段放一个条目的话，渲染会走 isSoloStage 那条路，测不到求和逻辑。
+      { name: 'A1 有文件', stage: 'A', files: 22, tree: { n: 'A1 有文件', t: 'd', folderId: 'x1' } },
+      { name: 'A2 有文件', stage: 'A', files: 3, tree: { n: 'A2 有文件', t: 'd', folderId: 'x2' } },
+      { name: 'B1 有文件', stage: 'B', files: 23, tree: { n: 'B1 有文件', t: 'd', folderId: 'x3' } },
+      { name: 'B2 有文件', stage: 'B', files: 7, tree: { n: 'B2 有文件', t: 'd', folderId: 'x4' } },
+    ],
+  };
+  const { t, cleanup } = await loadApp({
+    groups: [{ id: '2027', title: '2027' }],
+    manifestFor: async () => manifest,
+  });
+  try {
+    t.state.manifest = manifest;
+    t.state.query = { s: '2027', p: '', q: '', k: '', fav: '' };
+    // 前提：所有条目都没加载子树，countFiles 只会算出 0
+    assert.ok(manifest.batches.every((b) => b.tree.c === undefined), '测试前提：条目未加载子树');
+    const host = t.renderTreeToHost();
+    const counts = t.topLevelCounts(host);
+    // A = 22+3，B = 23+7
+    assert.deepEqual(counts.sort(), ['25', '30'], `阶段计数应来自索引 files 之和，实际: ${JSON.stringify(counts)}`);
   } finally {
     await cleanup();
   }
