@@ -175,7 +175,7 @@ export async function loadItem(collection, folderId) {
   if (hit && hit.etag) headers['If-None-Match'] = hit.etag;
   let res;
   try {
-    res = await fetch(`${apiBase()}/api/tree2/collections/${encodeURIComponent(collection)}/batches/${encodeURIComponent(folderId)}`, {
+    res = await fetch(`${apiBase()}/api/tree2/collections/${encodeURIComponent(collection)}/items/${encodeURIComponent(folderId)}`, {
       headers,
       cache: 'no-cache',
       signal: AbortSignal.timeout(15000),

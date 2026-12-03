@@ -29,7 +29,7 @@
 
 - **内容寻址存储**——文件按 sha256 命名（`objects/<前两位>/<sha256>.<ext>`），同一份字节在库里只有一份，天然去重；清单（JSON）负责把它翻译成中文名目录树。
 - **零依赖**——服务只用 Node 内置模块，不需要 `npm install`。仓库里那个 87 字节的 `package-lock.json` 就是为了宣示这一点。
-- **清单与代码分离**——清单和分组索引是运行时数据，受 `.deployignore` 保护，部署永远不会用仓库快照覆盖线上最新状态。
+- **清单与代码分离**——清单和资料库索引是运行时数据，受 `.deployignore` 保护，部署永远不会用仓库快照覆盖线上最新状态。
 
 ---
 
@@ -102,7 +102,7 @@ $env:PORT = '8788'; npm run dev
 | `scripts/tree2-*.mjs` | 仓库 | rsync 覆盖 + 重启服务 |
 | `public/tree2/`（除 data/ 与根目录清单） | 仓库 | rsync 覆盖 |
 | `public/tree2/music-custom.js` / `.css` | 仓库（**给 Navidrome 用，不是 tree2 页面资源**） | rsync 覆盖；Navidrome 的 customhead/theme 引用本站这两个地址，实现 ±15s/倍速/黑胶播放页外观。改完要同步 Navidrome 侧引用（文件名不变则不用） |
-| `public/tree2/data/`（清单、`groups.json`） | 服务器（上传/删除/重扫都会改写） | `.deployignore` 保护 |
+| `public/tree2/data/`（清单、`collections.json`） | 服务器（上传/删除/重扫都会改写） | `.deployignore` 保护 |
 | `<数据目录>/` | 服务器（上传日志、分享映射、下载统计、Navidrome 配置） | `.deployignore` 保护。音频预览优先走 `navidrome.json` 的 `internal`（如 `http://127.0.0.1:4533`），未配置则从本地对象读取 |
 | `<存储目录>/` | 服务器（内容寻址对象库 `objects/`） | `.deployignore` 保护 |
 | `<预览缓存>/`、`<备份目录>/` | 服务器 | `.deployignore` 保护 |
@@ -139,32 +139,35 @@ storage/tree2/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/tree2/groups` | 分组索引（`public/tree2/data/groups.json`） |
-| GET | `/api/tree2/groups/:group` | 该分组的完整清单 |
-| GET | `/api/tree2/groups/:group/index` | 预计算的导航索引（含集合完成标记 `done`） |
-| GET | `/api/tree2/groups/:group/index?expand=subgroups` | 同上，但把**子组**摊平成独立集合（见下） |
-| GET | `/api/tree2/groups/:group/matrix` | 学科覆盖矩阵：每集合 × 每科目的 [试卷/答案/听力] 三位标记 |
-| GET | `/api/tree2/groups/:group/batches/:id` | 单个集合子树；`:id` 接受 **folderId 或集合名** |
-| GET | `/api/tree2/search/:group?q=` | 站内搜索（文件名 + 拼音首字母链） |
+| GET | `/api/tree2/collections` | 资料库索引（`public/tree2/data/collections.json`） |
+| GET | `/api/tree2/collections/:collection` | 该资料库的完整清单 |
+| GET | `/api/tree2/collections/:collection/index` | 预计算的导航索引（含条目完成标记 `done`） |
+| GET | `/api/tree2/collections/:collection/index?expand=subgroups` | 同上，但把**子组**摊平成独立条目（见下） |
+| GET | `/api/tree2/collections/:collection/matrix` | 学科覆盖矩阵：每条目 × 每科目的 [试卷/答案/听力] 三位标记 |
+| GET | `/api/tree2/collections/:collection/items/:id` | 单个条目子树；`:id` 接受 **folderId 或条目名** |
+| GET | `/api/tree2/search/:collection?q=` | 站内搜索（文件名 + 拼音首字母链） |
+
+> **清单字段名**：`collections.json` 与 `<collection>.json` 用 `collection` / `sections` / `items`；
+> 每个 `items[]` 条目的板块字段是 `section`（不是 `stage`）。
 
 ### 2. 收藏与入库探测（🔑 读）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/api/tree2/favorites` | 收藏反查：提交内容 key 列表（≤500），返回命中条目。用 POST 只因 key 列表放 URL 太长 |
-| GET | `/api/tree2/storage/:group` | 该分组哪些存储键已有真实字节（只算本分组的，不串组） |
-| GET | `/api/tree2/files/:group?h=<sha256>` | 秒传探测：内容是否已在库，返回 `{exists, key}` |
+| GET | `/api/tree2/storage/:collection` | 该资料库哪些存储键已有真实字节（只算本资料库的，不串库） |
+| GET | `/api/tree2/files/:collection?h=<sha256>` | 秒传探测：内容是否已在库，返回 `{exists, key}` |
 
 ### 3. 文件字节读写
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/tree2/files/:group?k=<key>&n=<name>` | 🔑 读 | 读文件，支持 Range（图片/音频可拖动播放）；`?download=1` 走附件下载 |
-| GET | `/api/tree2/zip/<分组>/<路径>` | 🔑 读 | 整个文件夹打包成 zip 下载 |
-| PUT | `/api/tree2/files/:group/part?k=<key>&i=0&n=3` | 🔐 写 | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传） |
-| POST | `/api/tree2/files/:group/commit` | 🔐 写 | 合并分片 → 校验 sha256 → 落成 key，顺带写进清单 |
+| GET | `/api/tree2/files/:collection?k=<key>&n=<name>` | 🔑 读 | 读文件，支持 Range（图片/音频可拖动播放）；`?download=1` 走附件下载 |
+| GET | `/api/tree2/zip/:collection/<路径>` | 🔑 读 | 整个文件夹打包成 zip 下载 |
+| PUT | `/api/tree2/files/:collection/part?k=<key>&i=0&n=3` | 🔐 写 | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传） |
+| POST | `/api/tree2/files/:collection/commit` | 🔐 写 | 合并分片 → 校验 sha256 → 落成 key，顺带写进清单 |
 
-> 同一路径 `/api/tree2/files/:group`，**带 `k=` 是读、带 `h=` 是探测**，权限档不同，别混。
+> 同一路径 `/api/tree2/files/:collection`，**带 `k=` 是读、带 `h=` 是探测**，权限档不同，别混。
 
 ### 4. 目录整理（🔐 写）
 
@@ -200,8 +203,8 @@ storage/tree2/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/d/id/<分组>/<folderId>` | 目录分享（稳定 ID，改名不失效） |
-| GET | `/d/<分组>/<路径>` | 目录分享（按路径，改名会断） |
+| GET | `/d/id/:collection/<folderId>` | 目录分享（稳定 ID，改名不失效） |
+| GET | `/d/:collection/<路径>` | 目录分享（按路径，改名会断） |
 
 ### 8. 音频与 Navidrome（🔑 读，播放脚本除外）
 
@@ -209,8 +212,8 @@ storage/tree2/
 |---|---|---|---|
 | GET | `/api/tree2/navidrome` | 🔑 读 | Navidrome 配置 |
 | GET | `/api/tree2/nd-share` | 🔑 读 | Navidrome 分享页 |
-| GET | `/api/tree2/vinyl/:group/:track` | 🔑 读 | 黑胶播放页 |
-| GET | `/api/tree2/vinyl/:group/share/:type/:track` | 🔑 读 | 黑胶页内嵌的分享/封面资源，`:type` 取 `s` / `d` / `img` |
+| GET | `/api/tree2/vinyl/:collection/:track` | 🔑 读 | 黑胶播放页 |
+| GET | `/api/tree2/vinyl/:collection/share/:type/:track` | 🔑 读 | 黑胶页内嵌的分享/封面资源，`:type` 取 `s` / `d` / `img` |
 | GET | `/api/tree2/vinyl/playlist.js` | 🔓 公开 | 播放列表脚本（页面 `<script>` 引入，不能带凭证） |
 
 ### 9. 运维（🔓 公开）
@@ -219,7 +222,7 @@ storage/tree2/
 |---|---|---|
 | GET | `/api/tree2/health` | 自检：存储路径、清单数、已入库对象数 |
 | GET | `/api/tree2/site` | 站点运行时配置（备案号等） |
-| GET | `/` | 服务自带索引页（列出各分组与常用接口） |
+| GET | `/` | 服务自带索引页（列出各资料库与常用接口） |
 
 ### 鉴权机制说明
 
@@ -249,10 +252,10 @@ storage/tree2/
 | 触发 | 不传参数 | 显式带 `?expand=subgroups` |
 
 ```bash
-GET /api/tree2/groups/2027/index?expand=subgroups
+GET /api/tree2/collections/2027/index?expand=subgroups
 ```
 
-返回的 `batches` 会把每个子组各算一条，每条带自己的 `files` / `dirs` / `bytes` /
+返回的 `items` 会把每个子组各算一条，每条带自己的 `files` / `dirs` / `bytes` /
 `online` / `done`，并多一个 `parentName` 标明出处：
 
 ```json
@@ -277,10 +280,10 @@ GET /api/tree2/groups/2027/index?expand=subgroups
 `scripts/tree2-webdav.mjs` 把「哈希对象库 + 清单 JSON」实时翻译成中文名目录树，挂载在 `/webdav`：
 
 ```
-/webdav/                       → 分组列表（任意字符串 id，如 2027 / 2026 / exam-a …）
-/webdav/2027/                  → 该分组的所有集合
-/webdav/2027/<集合>/            → 集合内的目录与文件
-/webdav/2027/<集合>/<子目录>/…   → 递归
+/webdav/                       → 资料库列表（任意字符串 id，如 2027 / 2026 / exam-a …）
+/webdav/2027/                  → 该资料库的所有条目
+/webdav/2027/<条目>/            → 条目内的目录与文件
+/webdav/2027/<条目>/<子目录>/…   → 递归
 ```
 
 支持 `PROPFIND`、`GET`/`HEAD`（含 Range）、`PUT`、`MKCOL`、`MOVE`、`DELETE`、`LOCK`/`UNLOCK`、`PROPPATCH`。
@@ -291,21 +294,21 @@ Basic 密码填以下任一口令（也接受 `Bearer`），**口令决定角色
 
 | 环境变量 | 角色 | 权限 |
 |---|---|---|
-| `TREE2_TOKEN` / `TREE2_WEBDAV_TOKEN` | 管理员 | 全部读写：上传、建集合、改名、移动、下架 |
-| `TREE2_CUSTOMER_TOKEN` | 顾客 | 只在集合内新建目录与上传文件（不能覆盖已有文件）；不能删除/移动/改名，不能建集合 |
+| `TREE2_TOKEN` / `TREE2_WEBDAV_TOKEN` | 管理员 | 全部读写：上传、建条目、改名、移动、下架 |
+| `TREE2_CUSTOMER_TOKEN` | 顾客 | 只在条目内新建目录与上传文件（不能覆盖已有文件）；不能删除/移动/改名，不能建条目 |
 | `TREE2_VISITOR_TOKEN` | 访客 | 只读：`PROPFIND` 列出、`GET`/`HEAD` 下载 |
 
 `OPTIONS` 排在鉴权之前放行，否则 Windows「添加网络位置」拿不到 `DAV: 1,2` 会判定文件夹无效。越权请求返回 403 并说明原因。
 
-### 集合级操作
+### 条目级操作
 
 ```text
-MKCOL  /webdav/<分组>/<集合>         新建集合
-MOVE   /webdav/<分组>/<集合>   →  重命名集合（重算 stage/type/date）
-DELETE /webdav/<分组>/<集合>         下架整个集合（清单移除 + 引用检查后回收）
+MKCOL  /webdav/<资料库>/<条目>         新建条目
+MOVE   /webdav/<资料库>/<条目>   →  重命名条目（重算 section/type/date）
+DELETE /webdav/<资料库>/<条目>         下架整个条目（清单移除 + 引用检查后回收）
 ```
 
-分组本身不能通过 WebDAV 删除或移动。
+资料库本身不能通过 WebDAV 删除或移动。
 
 **nginx 侧要求**：`/webdav` 反向代理到 `127.0.0.1:8787` 时，必须关闭 `proxy_buffering` / `proxy_request_buffering`，否则大文件上传会整份堆内存。
 
@@ -404,9 +407,9 @@ Content-Type: application/json
 {
   "eventId": "550e8400-e29b-41d4-a716-446655440000",
   "at": "2026-12-01T11:03:22.000Z",
-  "group": "2026",
-  "batchId": "3ae53f53-2a6f-49d5-b745-70d291a7d17a",
-  "batch": "A1 福州一检",
+  "collection": "2026",
+  "itemId": "3ae53f53-2a6f-49d5-b745-70d291a7d17a",
+  "item": "A1 福州一检",
   "name": "数学 原卷.pdf",
   "origin": "staff"
 }
@@ -416,11 +419,14 @@ Content-Type: application/json
 |---|---|
 | `eventId` | UUID，可用于幂等去重 |
 | `at` | ISO 时间戳 |
-| `group` | 分组 id，只推 `20xx` 形式的 |
-| `batchId` | 集合的稳定 `folderId`，**优先用它定位集合** |
-| `batch` | 集合名（`folderId` 缺失时的回退） |
+| `collection` | 资料库 id，只推 `20xx` 形式的 |
+| `itemId` | 条目的稳定 `folderId`，**优先用它定位条目** |
+| `item` | 条目名（`folderId` 缺失时的回退） |
 | `name` | 文件名，已截断 300 字并去掉控制字符 |
 | `origin` | `staff`（管理上传）或 `guest`（WebDAV 写入） |
+
+> ⚠️ `f02a49b` 之前的历史事件用的是 `group` / `batchId` / `batch`。
+> 外部消费方（如 eea-bot）应同时认两套字段名，`data/update-outbox/` 里可能还压着旧事件。
 
 **响应要求**：返回 `202 Accepted` 才算成功。其他状态码（含 `200`）都按失败处理，事件保留并每 5 秒重试。
 
@@ -462,9 +468,9 @@ app.post('/api/treenext/updates', express.json(), (req, res) => {
   const auth = req.get('authorization') || '';
   if (auth !== `Bearer ${process.env.TREE2_UPDATE_TOKEN}`) return res.sendStatus(401);
 
-  const { eventId, group, batch, name, origin } = req.body;
+  const { eventId, collection, item, name, origin } = req.body;
   // 用 eventId 做幂等去重，再往目标群发消息
-  console.log(`[${group}] ${batch} / ${name} (${origin})`);
+  console.log(`[${collection}] ${item} / ${name} (${origin})`);
   res.sendStatus(202);   // 必须是 202
 });
 ```
@@ -476,7 +482,7 @@ app.post('/api/treenext/updates', express.json(), (req, res) => {
 curl -i -X POST https://bot.example.com/api/treenext/updates \
   -H "Authorization: Bearer $TREE2_UPDATE_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"eventId":"test-1","at":"2026-12-01T00:00:00Z","group":"2026","batchId":"x","batch":"测试集合","name":"测试.pdf","origin":"staff"}'
+  -d '{"eventId":"test-1","at":"2026-12-01T00:00:00Z","collection":"2026","itemId":"x","item":"测试条目","name":"测试.pdf","origin":"staff"}'
 # 期望：HTTP/1.1 202
 ```
 
@@ -585,9 +591,9 @@ push.start();                                                             // 服
 - **单批上限 150 条**，超出留到下一轮
 - **202 才算成功**：返回非 202 就当失败，事件保留，每 5 秒重试；成功才删文件
 - **发送前回查**：重启可能留下「事件已暂存、manifest 尚未替换」的残局，投递前确认文件真在 manifest 里，否则丢弃
-- **只处理 20xx 年目录**：`/^20\\d{2}$/`，其他分组不入队
+- **只处理 20xx 年目录**：`/^20\\d{2}$/`，其他资料库不入队
 - **源站必须是纯 HTTPS**：带路径、查询串、账号密码的一律拒绝
-- **标签清洗**：集合名/文件名截断并去掉控制字符与双向文本控制符，防止注入群消息
+- **标签清洗**：条目名/文件名截断并去掉控制字符与双向文本控制符，防止注入群消息
 - **未配置时全部空转**：`endpoint` 为 null 时 `enqueue()` / `flush()` 都不做事，不影响上传本身
 
 > 离线重扫通过自己的发布工具写清单，**目前未接入此事件**。

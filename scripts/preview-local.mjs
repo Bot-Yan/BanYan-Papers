@@ -21,8 +21,8 @@ async function seedPreview() {
   if (await stat(index, { throwIfNoEntry: false })) return;
 
   const date = new Date().toISOString();
-  const group = date.slice(0, 4);
-  const batch = 'A1 本地示例集合';
+  const collection = date.slice(0, 4);
+  const itemName = 'A1 本地示例集合';
   const name = '预览示例.txt';
   const bytes = Buffer.from('这是一份本地预览文件。可以打开它测试文字预览，也可以在管理员页试传其他文件。\n');
   const hash = createHash('sha256').update(bytes).digest('hex');
@@ -32,20 +32,19 @@ async function seedPreview() {
   await mkdir(data, { recursive: true });
   await mkdir(join(store, 'objects', hash.slice(0, 2)), { recursive: true });
   await writeOnce(object, bytes);
-  await writeOnce(join(data, `${group}.json`), JSON.stringify({
-    schema: 'tree2/1',
-    group: group,
-    group,
-    title: `${group} 本地示例`,
+  await writeOnce(join(data, `${collection}.json`), JSON.stringify({
+    schema: 'tree2/2',
+    collection,
+    title: `${collection} 本地示例`,
     generatedAt: date,
     source: 'local-preview',
     kinds: { text: 1 },
     sections: { A: { name: '本地示例', note: '本地预览数据' } },
     totals: { files: 1, bytes: bytes.length, uniqueFiles: 1 },
     items: [{
-      name: batch, date: date.slice(0, 7), section: 'A', type: '示例', subj: [], files: 1, dirs: 2, bytes: bytes.length,
+      name: itemName, date: date.slice(0, 7), section: 'A', type: '示例', subj: [], files: 1, dirs: 2, bytes: bytes.length,
       tree: {
-        n: batch, t: 'd', c: [{
+        n: itemName, t: 'd', c: [{
           n: '示例文件夹', t: 'd', c: [{
             n: '试卷', t: 'd', c: [{ n: name, t: 'f', s: bytes.length, k: key, h: hash, e: '.txt', w: date.slice(0, 10) }],
           }],
@@ -54,8 +53,8 @@ async function seedPreview() {
     }],
   }));
   await writeOnce(index, JSON.stringify({
-    schema: 'tree2/1',
-    groups: [{ id: group, title: `${group}`, subtitle: '本地示例', items: 1, files: 1, bytes: bytes.length, updatedAt: date, manifest: `${group}.json` }],
+    schema: 'tree2/2',
+    collections: [{ id: collection, title: `${collection}`, subtitle: '本地示例', items: 1, files: 1, bytes: bytes.length, updatedAt: date, manifest: `${collection}.json` }],
   }));
 }
 

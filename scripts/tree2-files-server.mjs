@@ -674,19 +674,25 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/matrix$/, async (req, res, [,
     // 每科一个 [试卷, 答案, 听力] 三元组压成一个整数（bit0 试卷 bit1 答案 bit2 听力）
     return (cell && cell.paper ? 1 : 0) | (cell && cell.answer ? 2 : 0) | (cell && cell.listen ? 4 : 0);
   });
+  // 只保留根目录下的文件，砍掉子目录：合集型批次（「浙江9场联考」）的父行是个空壳容器，
+  // 内容都在子组里、且已单独成行；父行再递归汇总就是重复计算，会出现
+  // 「父行有绿格但自己一个文件都没有」的错位。
+  const ownOnly = (tree) => ({ ...tree, c: (tree.c || []).filter((c) => c.t !== 'd') });
   const rows = (manifest.items || []).map((b) => {
     const tree = b.tree || {};
-    const detail = subjectDetail(tree, b.name);
+    const subgroups = subgroupDirs(tree);
+    // 有子组时父行只算自己的直属文件；没有子组时照常看整棵树
+    const scope = subgroups.length ? ownOnly(tree) : tree;
+    const detail = subjectDetail(scope, b.name);
     const row = {
       name: b.name,
       folderId: tree.folderId,
       provincial: isProvincial(b.name),
-      done: itemDone(tree, b.name),
+      done: itemDone(scope, b.name),
       cells: packCells(detail),
     };
     // 「子目录」的含义有两种，只有整批按子组/地区分包时才拆成子行——
     // 判定规则集中在 subgroupDirs()，index 接口的摊平用的是同一套。
-    const subgroups = subgroupDirs(tree);
     if (subgroups.length) {
       row.children = subgroups.map((sub) => {
         // 子组自带学科上下文的可能性低，集合名不带进来，避免把父名里的学科灌进每个子组

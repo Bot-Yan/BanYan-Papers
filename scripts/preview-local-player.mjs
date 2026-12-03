@@ -38,7 +38,7 @@ export async function createLocalPlayer(directory, findFile) {
     if (match[1] === 'img') return send(await readFile(join(directory, 'cover')), 'image/png');
     if (match[1] === 's') {
       const query = new URLSearchParams({ k: key, n: file.name });
-      res.writeHead(307, { Location: `/api/tree2/files/${encodeURIComponent(file.group)}?${query}`, 'Cache-Control': 'no-store' });
+      res.writeHead(307, { Location: `/api/tree2/files/${encodeURIComponent(file.collection)}?${query}`, 'Cache-Control': 'no-store' });
       res.end();
       return true;
     }
