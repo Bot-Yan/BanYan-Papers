@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const preview = join(root, 'storage', 'local-preview');
 const data = join(preview, 'manifests');
 const store = join(preview, 'store');
-const index = join(data, 'groups.json');
+const index = join(data, 'collections.json');
 const token = 'tree2-local-preview';
 
 function writeOnce(file, value) {
@@ -40,10 +40,10 @@ async function seedPreview() {
     generatedAt: date,
     source: 'local-preview',
     kinds: { text: 1 },
-    stages: { A: { name: '本地示例', note: '本地预览数据' } },
+    sections: { A: { name: '本地示例', note: '本地预览数据' } },
     totals: { files: 1, bytes: bytes.length, uniqueFiles: 1 },
-    batches: [{
-      name: batch, date: date.slice(0, 7), stage: 'A', type: '示例', subj: [], files: 1, dirs: 2, bytes: bytes.length,
+    items: [{
+      name: batch, date: date.slice(0, 7), section: 'A', type: '示例', subj: [], files: 1, dirs: 2, bytes: bytes.length,
       tree: {
         n: batch, t: 'd', c: [{
           n: '示例文件夹', t: 'd', c: [{
@@ -55,7 +55,7 @@ async function seedPreview() {
   }));
   await writeOnce(index, JSON.stringify({
     schema: 'tree2/1',
-    groups: [{ id: group, title: `${group}`, subtitle: '本地示例', batches: 1, files: 1, bytes: bytes.length, updatedAt: date, manifest: `${group}.json` }],
+    groups: [{ id: group, title: `${group}`, subtitle: '本地示例', items: 1, files: 1, bytes: bytes.length, updatedAt: date, manifest: `${group}.json` }],
   }));
 }
 

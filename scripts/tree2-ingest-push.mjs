@@ -197,8 +197,8 @@ export function createIngestPush({ sharesDir, endpoint, token, writeLibrary, rea
           }
           // 定位集合：folderId 是主键，但它可能在老数据/新入口里缺位，
           // 所以退回用事件自带的名字。两条都不中才说明集合真的没了。
-          const batch = manifest.batches?.find((item) => item.tree.folderId === event.batchId)
-            || manifest.batches?.find((item) => item.name === event.batch);
+          const batch = manifest.items?.find((item) => item.tree.folderId === event.batchId)
+            || manifest.items?.find((item) => item.name === event.batch);
           if (!batch) {
             log(`[tree2] 找不到集合「${event.batch}」，丢弃推送事件（${name}）`);
             await fsp.rm(file, { force: true });

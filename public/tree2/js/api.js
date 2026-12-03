@@ -130,52 +130,52 @@ async function request(path, { method = 'GET', body, signal, timeout = 15000 } =
 
 // ---------------------------------------------------------------- 清单
 
-const groupCache = new Map();
-const groupIndexCache = new Map();
-const batchCache = new Map(); // `${group}/${folderId}` -> { etag, data }
+const collectionCache = new Map();
+const collectionIndexCache = new Map();
+const itemCache = new Map(); // `${collection}/${folderId}` -> { etag, data }
 
-export async function listGroups() {
-  const data = await request('/api/tree2/groups');
-  return data.groups || [];
+export async function listCollections() {
+  const data = await request('/api/tree2/collections');
+  return data.collections || [];
 }
 
-export async function loadGroup(id) {
-  if (groupCache.has(id)) return groupCache.get(id);
+export async function loadCollection(id) {
+  if (collectionCache.has(id)) return collectionCache.get(id);
   // 失败的结果不能留在缓存里：否则网络抖一次，之后切分组/收藏夹的重试
   // 全部立刻复用同一个 rejection，直到刷新页面。失败时移除，下次重新请求。
-  const p = request(`/api/tree2/groups/${encodeURIComponent(id)}`).catch((e) => {
-    groupCache.delete(id);
+  const p = request(`/api/tree2/collections/${encodeURIComponent(id)}`).catch((e) => {
+    collectionCache.delete(id);
     throw e;
   });
-  groupCache.set(id, p);
+  collectionCache.set(id, p);
   return p;
 }
 
 /** 清掉缓存（上传完成后目录树计数会变）。 */
 export function invalidate(id) {
-  groupCache.delete(id);
+  collectionCache.delete(id);
 }
 
 /** 轻量分组索引：集合名单 + 计数 + 最近新增，不含整棵目录树（主页首屏用，几 KB）。 */
-export async function loadGroupIndex(id) {
-  if (groupIndexCache.has(id)) return groupIndexCache.get(id);
-  const p = request(`/api/tree2/groups/${encodeURIComponent(id)}/index`).catch((e) => {
-    groupIndexCache.delete(id);
+export async function loadCollectionIndex(id) {
+  if (collectionIndexCache.has(id)) return collectionIndexCache.get(id);
+  const p = request(`/api/tree2/collections/${encodeURIComponent(id)}/index`).catch((e) => {
+    collectionIndexCache.delete(id);
     throw e;
   });
-  groupIndexCache.set(id, p);
+  collectionIndexCache.set(id, p);
   return p;
 }
 
 /** 单个集合的子树：左树展开 / 目录页用。带 ETag，没变就是 304（流量不走 body）。 */
-export async function loadBatch(group, folderId) {
-  const cacheKey = `${encodeURIComponent(group)}/${encodeURIComponent(folderId)}`;
-  const hit = batchCache.get(cacheKey);
+export async function loadItem(collection, folderId) {
+  const cacheKey = `${encodeURIComponent(collection)}/${encodeURIComponent(folderId)}`;
+  const hit = itemCache.get(cacheKey);
   const headers = {};
   if (hit && hit.etag) headers['If-None-Match'] = hit.etag;
   let res;
   try {
-    res = await fetch(`${apiBase()}/api/tree2/groups/${encodeURIComponent(group)}/batches/${encodeURIComponent(folderId)}`, {
+    res = await fetch(`${apiBase()}/api/tree2/collections/${encodeURIComponent(collection)}/batches/${encodeURIComponent(folderId)}`, {
       headers,
       cache: 'no-cache',
       signal: AbortSignal.timeout(15000),
@@ -187,13 +187,13 @@ export async function loadBatch(group, folderId) {
   if (res.status === 304 && hit) return hit.data;
   if (!res.ok) throw new ApiError(res.status, `服务返回 ${res.status}`);
   const data = await res.json();
-  batchCache.set(cacheKey, { etag: res.headers.get('etag') || '', data });
+  itemCache.set(cacheKey, { etag: res.headers.get('etag') || '', data });
   return data;
 }
 
 /** 服务端搜索：按文件名/路径拼音链匹配，返回剪枝后的集合子树（前端合并渲染）。 */
-export async function searchGroup(group, q) {
-  return request(`/api/tree2/search/${encodeURIComponent(group)}?q=${encodeURIComponent(q)}`);
+export async function searchCollection(collection, q) {
+  return request(`/api/tree2/search/${encodeURIComponent(collection)}?q=${encodeURIComponent(q)}`);
 }
 
 /** 收藏反查：把本浏览器收藏的内容 key 批量换成文件元数据（服务端扫清单，响应只有命中条目）。 */
@@ -202,8 +202,8 @@ export async function resolveFavorites(keys) {
 }
 
 /** 存储状态：这个赛季有哪些文件已经有真实字节（可在线预览/下载）。 */
-export async function storageState(group) {
-  const data = await request(`/api/tree2/storage/${encodeURIComponent(group)}`).catch(() => null);
+export async function storageState(collection) {
+  const data = await request(`/api/tree2/storage/${encodeURIComponent(collection)}`).catch(() => null);
   const keys = new Set((data && data.keys) || []);
   return {
     keys,
@@ -215,9 +215,9 @@ export async function storageState(group) {
 }
 
 /** 文件地址：有字节时走 files 接口，返回一个可直接放进 <img>/<audio> 的 URL。 */
-export function fileUrl(group, file, { download = false } = {}) {
+export function fileUrl(collection, file, { download = false } = {}) {
   const qs = `k=${encodeURIComponent(file.k)}&n=${encodeURIComponent(file.n)}${download ? '&download=1' : ''}`;
-  return `${apiBase()}/api/tree2/files/${encodeURIComponent(group)}?${qs}`;
+  return `${apiBase()}/api/tree2/files/${encodeURIComponent(collection)}?${qs}`;
 }
 
 /**

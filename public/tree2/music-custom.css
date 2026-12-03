@@ -66,7 +66,7 @@ html[data-theme="light"] .react-jinke-music-player-mobile-operation .item:hover 
 /* ---------------- 播放条内联控件（±15s / 音量）：span.group > svg ----------------
    文字画在 svg 里，不受字体基线影响；颜色用 currentColor 跟随主题。
    span 锁成和 svg 同尺寸，避免行盒把它撑高导致"盒子对齐、文字偏低"。 */
-.t2-nd-ctrl {
+.music-ctrl {
   display: inline-block;
   height: 22px;
   line-height: 0;
@@ -84,42 +84,42 @@ html[data-theme="light"] .react-jinke-music-player-mobile-operation .item:hover 
   -webkit-tap-highlight-color: transparent;
   transition: opacity .15s, filter .15s;
 }
-.t2-nd-ctrl > svg {
+.music-ctrl > svg {
   display: block;
   height: 22px;
   overflow: visible;
 }
-.t2-nd-ctrl:hover {
+.music-ctrl:hover {
   opacity: 1;
   filter: brightness(1.3);
 }
-.t2-nd-ctrl:active {
+.music-ctrl:active {
   opacity: .6;
 }
-.t2-nd-skip {
+.music-skip {
   width: 40px;
 }
-.t2-nd-skip > svg {
+.music-skip > svg {
   width: 40px;
 }
 /* 倍速：跟 ±15s 同款，34px 刚好装下「1.5x」 */
-.t2-nd-rate {
+.music-rate {
   width: 36px;
 }
-.t2-nd-rate > svg {
+.music-rate > svg {
   width: 36px;
 }
 /* 音量贴最右：提到倍速之上，拉条展开时才能整块盖住左边的倍速/±15s
    （音量带 transform，自身是层叠上下文，不给 z-index 会被 DOM 靠后的倍速压住） */
-.t2-nd-vol-inline {
+.music-vol-inline {
   width: 30px;
   z-index: 10;
 }
-.t2-nd-vol-inline > svg {
+.music-vol-inline > svg {
   width: 22px;
 }
 /* 进度条上方的一行工具：倍速 | 音量 | 收藏，水平居中 */
-.t2-nd-tools {
+.music-tools {
   display: grid;
   grid-template-columns: repeat(3, 36px);
   place-content: center;
@@ -127,14 +127,14 @@ html[data-theme="light"] .react-jinke-music-player-mobile-operation .item:hover 
   gap: 20px;
   height: 30px;
 }
-.t2-nd-tools .t2-nd-ctrl {
+.music-tools .music-ctrl {
   display: grid;
   place-items: center;
   margin: 0;
 }
 
 /* 音量点开后向**右**展开的横向滑条（音量在行尾，右边是空的，直接往右弹） */
-.t2-nd-vol-pop {
+.music-vol-pop {
   position: absolute;
   left: calc(100% + 8px);
   top: 50%;
@@ -151,10 +151,10 @@ html[data-theme="light"] .react-jinke-music-player-mobile-operation .item:hover 
   box-shadow: 0 10px 26px rgba(22, 50, 63, .18);
   z-index: 10;
 }
-.t2-nd-vol-pop[hidden] {
+.music-vol-pop[hidden] {
   display: none;
 }
-.t2-nd-vol-range {
+.music-vol-range {
   width: 92px;
   height: 22px;
   margin: 0;
@@ -162,7 +162,7 @@ html[data-theme="light"] .react-jinke-music-player-mobile-operation .item:hover 
   cursor: pointer;
 }
 /* 滑条右边的小喇叭：点它静音/取消 */
-.t2-nd-vol-mute {
+.music-vol-mute {
   display: grid;
   place-items: center;
   width: 18px;
@@ -174,34 +174,34 @@ html[data-theme="light"] .react-jinke-music-player-mobile-operation .item:hover 
   opacity: .72;
   cursor: pointer;
 }
-.t2-nd-vol-mute:hover {
+.music-vol-mute:hover {
   opacity: 1;
 }
-html[data-theme="dark"] .t2-nd-vol-pop {
+html[data-theme="dark"] .music-vol-pop {
   border-color: rgba(127, 214, 255, .3);
   background: rgba(32, 48, 58, .96);
   box-shadow: 0 10px 26px rgba(0, 0, 0, .5);
 }
-html[data-theme="dark"] .t2-nd-vol-range {
+html[data-theme="dark"] .music-vol-range {
   accent-color: #7fd6ff;
 }
-html[data-theme="dark"] .t2-nd-vol-mute {
+html[data-theme="dark"] .music-vol-mute {
   color: #cfeaff;
 }
 
 /* ---------------- 右上角：返回资料库 ---------------- */
-.t2-nd-top {
+.music-top {
   position: fixed;
   top: max(12px, env(safe-area-inset-top));
   right: max(12px, env(safe-area-inset-right));
   z-index: 2147483000;
 }
 /* 播放列表的双箭头占用同一位置，打开时把播放器自己的浮层让开。 */
-body:has(.audio-lists-panel.show) :is(.t2-nd-top, .t2-nd-theme, .t2-nd-pet, .t2-nd-pet-close) {
+body:has(.audio-lists-panel.show) :is(.music-top, .music-theme, .music-pet, .music-pet-close) {
   visibility: hidden;
   pointer-events: none;
 }
-.t2-nd-back {
+.music-back {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -216,25 +216,25 @@ body:has(.audio-lists-panel.show) :is(.t2-nd-top, .t2-nd-theme, .t2-nd-pet, .t2-
   backdrop-filter: blur(6px);
   box-shadow: 0 6px 18px rgba(22, 50, 63, .12);
 }
-.t2-nd-back:hover {
+.music-back:hover {
   background: #fff;
   border-color: rgba(22, 50, 63, .22);
 }
-.t2-nd-top :is(.t2-nd-collapse, .t2-nd-close) {
+.music-top :is(.music-collapse, .music-close) {
   width: 44px;
   height: 44px;
   padding: 0;
   cursor: pointer;
 }
-.t2-nd-top .t2-nd-collapse { color: #128054 !important; }
-html[data-theme="dark"] .t2-nd-top .t2-nd-collapse { color: #71deac !important; }
-html[data-theme="dark"] .t2-nd-back {
+.music-top .music-collapse { color: #128054 !important; }
+html[data-theme="dark"] .music-top .music-collapse { color: #71deac !important; }
+html[data-theme="dark"] .music-back {
   border-color: rgba(127, 214, 255, .28);
   background: rgba(32, 48, 58, .82);
   color: #cfeaff !important;
   box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
 }
-html[data-theme="dark"] .t2-nd-back:hover {
+html[data-theme="dark"] .music-back:hover {
   background: rgba(22, 32, 40, .92);
   border-color: rgba(127, 214, 255, .5);
 }
@@ -243,7 +243,7 @@ html[data-theme="dark"] .audio-lists-panel {
   color: #e8edf0;
 }
 
-.t2-nd-back.t2-nd-theme {
+.music-back.music-theme {
   position: fixed;
   top: max(12px, env(safe-area-inset-top));
   left: max(12px, env(safe-area-inset-left));
@@ -253,24 +253,24 @@ html[data-theme="dark"] .audio-lists-panel {
   padding: 0;
   cursor: pointer;
 }
-.t2-nd-theme svg { width: 17px; height: 17px; }
-.t2-nd-theme .t2-theme-sun,
-html[data-theme="dark"] .t2-nd-theme .t2-theme-moon { display: none; }
-html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
-.t2-nd-theme:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.music-theme svg { width: 17px; height: 17px; }
+.music-theme .music-theme-sun,
+html[data-theme="dark"] .music-theme .music-theme-moon { display: none; }
+html[data-theme="dark"] .music-theme .music-theme-sun { display: block; }
+.music-theme:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
-.audio-lists-panel .audio-item:has(.t2-nd-queue-actions) .player-name {
+.audio-lists-panel .audio-item:has(.music-queue-actions) .player-name {
   flex: 1 1 0;
   min-width: 0;
 }
-.t2-nd-queue-actions {
+.music-queue-actions {
   display: flex;
   flex: none;
   align-items: center;
   gap: 4px;
   margin-inline-start: auto;
 }
-.t2-nd-queue-actions button {
+.music-queue-actions button {
   display: grid;
   width: 34px;
   height: 38px;
@@ -283,9 +283,9 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   cursor: pointer;
   touch-action: manipulation;
 }
-.t2-nd-queue-actions button:hover:not(:disabled) { background: rgb(127 127 127 / .16); }
-.t2-nd-queue-actions button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-.t2-nd-queue-actions button:disabled { opacity: .28; cursor: default; }
+.music-queue-actions button:hover:not(:disabled) { background: rgb(127 127 127 / .16); }
+.music-queue-actions button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.music-queue-actions button:disabled { opacity: .28; cursor: default; }
 
 /* 底栏两侧等宽，下载图标居中。 */
 .react-jinke-music-player-mobile-operation .items {
@@ -312,7 +312,7 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
 .react-jinke-music-player-mobile-progress {
   margin-top: 0 !important;
 }
-.t2-nd-tools {
+.music-tools {
   margin-top: 0;
 }
 /* 根因：Navi 播放器是纵向 flex，子元素带 flex-grow，把标题行/歌手行撑出一大截
@@ -371,20 +371,20 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
 .react-jinke-music-player-mobile-toggle {
   margin-top: 0;
 }
-.react-jinke-music-player-mobile-toggle.t2-nd-transport {
+.react-jinke-music-player-mobile-toggle.music-transport {
   display: flex !important;
   justify-content: center;
   align-items: center;
   gap: clamp(4px, 2.6vw, 16px);
 }
-.t2-nd-transport > .group {
+.music-transport > .group {
   flex: none;
   display: grid;
   place-items: center;
   margin: 0 !important;
   transform: none !important;
 }
-.t2-nd-transport > .t2-nd-skip {
+.music-transport > .music-skip {
   width: 44px;
   height: 44px;
   align-self: center;
@@ -392,7 +392,7 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   line-height: 1;
 }
 
-.t2-nd-footer {
+.music-footer {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -400,10 +400,10 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   font-size: 11px;
   color: inherit;
 }
-.t2-nd-footer a { color: inherit; text-underline-offset: 2px; }
+.music-footer a { color: inherit; text-underline-offset: 2px; }
 
 /* ---------------- 宠物 gif（可拖动） ---------------- */
-.t2-nd-pet {
+.music-pet {
   position: fixed;
   left: 16px;
   bottom: 96px;
@@ -418,12 +418,12 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   filter: drop-shadow(0 8px 20px rgba(0, 0, 0, .45));
   opacity: .96;
 }
-.t2-nd-pet.dragging {
+.music-pet.dragging {
   cursor: grabbing;
   filter: drop-shadow(0 12px 26px rgba(0, 0, 0, .55));
 }
 /* 宠物右上角的关闭按钮：平时半透明，悬停变实心 */
-.t2-nd-pet-close {
+.music-pet-close {
   position: fixed;
   z-index: 2147483001;
   width: 22px;
@@ -439,33 +439,33 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   opacity: .45;
   transition: opacity .15s, background .15s;
 }
-.t2-nd-pet-close:hover,
-.t2-nd-pet-close:focus-visible {
+.music-pet-close:hover,
+.music-pet-close:focus-visible {
   opacity: 1;
   background: rgba(0, 0, 0, .85);
 }
 
 /* 播放条中间的圆（若 Navi 页面自带唱片位就用这套） */
-.t2-nd-disc {
+.music-disc {
   width: 100%;
   height: 100%;
   border-radius: 50%;
   object-fit: cover;
   display: block;
-  animation: t2-disc-spin 6s linear infinite;
+  animation: music-disc-spin 6s linear infinite;
   animation-play-state: paused;
   background: #fff5f0;
 }
-.t2-nd-disc.is-playing {
+.music-disc.is-playing {
   animation-play-state: running;
 }
-@keyframes t2-disc-spin {
+@keyframes music-disc-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 
 /* ---------------- 黑胶唱片（分享页中央，自绘） ---------------- */
-.t2-nd-vinyl {
+.music-vinyl {
   position: fixed;
   left: 50%;
   top: 46%;
@@ -476,7 +476,7 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   pointer-events: none; /* 点击穿透，底下 Navi 自己的控件照常可用 */
   filter: drop-shadow(0 24px 48px rgba(0, 0, 0, .55));
 }
-.t2-nd-vinyl-disc {
+.music-vinyl-disc {
   width: 100%;
   height: 100%;
   border-radius: 50%;
@@ -487,11 +487,11 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
       #101318 2px 4px,
       #191d23 4px 6px,
       #101318 6px 9px);
-  animation: t2-vinyl-spin 5s linear infinite;
+  animation: music-vinyl-spin 5s linear infinite;
   animation-play-state: paused;
   box-shadow: inset 0 0 40px rgba(0, 0, 0, .8);
 }
-.t2-nd-vinyl-disc::before {
+.music-vinyl-disc::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -507,7 +507,7 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
     rgba(255, 255, 255, 0) 360deg);
   mix-blend-mode: screen;
 }
-.t2-nd-vinyl-label {
+.music-vinyl-label {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -520,13 +520,13 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   overflow: hidden;
   box-shadow: 0 0 0 2px rgba(255, 255, 255, .18);
 }
-.t2-nd-vinyl-label img {
+.music-vinyl-label img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
-.t2-nd-vinyl-hole {
+.music-vinyl-hole {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -537,10 +537,10 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   background: #08131a;
   box-shadow: inset 0 0 3px #000;
 }
-.t2-nd-vinyl.is-playing .t2-nd-vinyl-disc {
+.music-vinyl.is-playing .music-vinyl-disc {
   animation-play-state: running;
 }
-@keyframes t2-vinyl-spin {
+@keyframes music-vinyl-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
@@ -561,22 +561,22 @@ html[data-theme="dark"] .t2-nd-theme .t2-theme-sun { display: block; }
   }
   .react-jinke-music-player-mobile-operation,
   .react-jinke-music-player-mobile-toggle { position: static !important; }
-  .t2-nd-top {
+  .music-top {
     top: max(6px, env(safe-area-inset-top));
     right: max(10px, env(safe-area-inset-right));
   }
-  .t2-nd-vinyl { width: min(230px, 52vw, 34dvh); }
-  .t2-nd-pet { width: 60px; height: 60px; }
-  .t2-nd-skip { margin: 0 1px; padding: 0 3px; font-size: 11px; }
-  .t2-nd-back { height: 32px; padding: 0 12px; font-size: 12px; }
-  .t2-nd-back.t2-nd-theme {
+  .music-vinyl { width: min(230px, 52vw, 34dvh); }
+  .music-pet { width: 60px; height: 60px; }
+  .music-skip { margin: 0 1px; padding: 0 3px; font-size: 11px; }
+  .music-back { height: 32px; padding: 0 12px; font-size: 12px; }
+  .music-back.music-theme {
     top: max(6px, env(safe-area-inset-top));
     left: max(10px, env(safe-area-inset-left));
     width: 32px;
   }
-  .t2-nd-vol-range { width: 84px; }
+  .music-vol-range { width: 84px; }
   /* 手机上工具行虽居中，音量右边余量不够，拉条改向左弹 */
-  .t2-nd-vol-pop {
+  .music-vol-pop {
     left: auto;
     right: calc(100% + 8px);
   }

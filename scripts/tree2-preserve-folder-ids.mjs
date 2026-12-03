@@ -12,7 +12,7 @@ try {
   }
   const [livePath, scannedPath, outputPath] = positionals;
   const [live, scanned] = await Promise.all([livePath, scannedPath].map(async file => JSON.parse(await readFile(file, 'utf8'))));
-  if (!Array.isArray(live?.batches) || !Array.isArray(scanned?.batches) ||
+  if (!Array.isArray(live?.items) || !Array.isArray(scanned?.items) ||
       (live.group && scanned.group && String(live.group) !== String(scanned.group))) {
     throw new Error('请提供同一分组的两份资料清单');
   }

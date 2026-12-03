@@ -13,8 +13,8 @@
 //   现在直接在 HTMLMediaElement.prototype.play/pause 上挂钩子，
 //   任何方式创建的音频元素都能抓到，播放状态和 seek 目标都有了。
 (function () {
-  if (window.__t2ND) return;
-  window.__t2ND = true;
+  if (window.__musicND) return;
+  window.__musicND = true;
 
   if (!window.tree2Theme && document.currentScript && document.currentScript.src) {
     var themeScript = document.createElement('script');
@@ -29,13 +29,13 @@
   // 原来默认带的三个绝区零动图共 3.7 MB，已删。
   var PET_GIF = ASSET + 'pet.gif';
   // 点过桌宠右上角的 × 之后记在这里，之后就不再挂载；想恢复：控制台执行
-  // localStorage.removeItem('t2PetOff') 再刷新。
-  var PET_OFF_KEY = 't2PetOff';
+  // localStorage.removeItem('musicPetOff') 再刷新。
+  var PET_OFF_KEY = 'musicPetOff';
   var vinyl = /^\/api\/tree2\/vinyl\/(\d{4})\/([a-f0-9]{64}\.[a-z0-9]+)$/.exec(location.pathname);
   var IS_MUSIC = Boolean(vinyl) || location.pathname.indexOf('/music/') === 0;
   var IS_SHARE = Boolean(vinyl) || location.pathname.indexOf('/share/') !== -1;
   var parentOrigin = '';
-  if (IS_SHARE && window.parent !== window && new URLSearchParams(location.search).has('t2embed')) {
+  if (IS_SHARE && window.parent !== window && new URLSearchParams(location.search).has('musicEmbed')) {
     try { parentOrigin = new URL(document.referrer).origin; } catch (e) {}
   }
 
@@ -49,8 +49,8 @@
   /* ---------------- 抓音频元素 + 播放状态 ---------------- */
 
   function watch(a) {
-    if (!a || a.__t2Watched) return;
-    a.__t2Watched = true;
+    if (!a || a.__musicWatched) return;
+    a.__musicWatched = true;
     ['play', 'pause', 'playing', 'ended', 'waiting', 'canplay'].forEach(function (t) {
       a.addEventListener(t, function () {
         playing = !a.paused;
@@ -61,13 +61,13 @@
 
   (function patchMedia() {
     var proto = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
-    if (!proto || proto.__t2Patched) return;
-    proto.__t2Patched = true;
+    if (!proto || proto.__musicPatched) return;
+    proto.__musicPatched = true;
     var origPlay = proto.play;
     var origPause = proto.pause;
     proto.play = function () {
       lastAudio = this;
-      if (window.__t2Rate && window.__t2Rate !== 1) { try { this.playbackRate = window.__t2Rate; } catch (e) {} }
+      if (window.__musicRate && window.__musicRate !== 1) { try { this.playbackRate = window.__musicRate; } catch (e) {} }
       watch(this);
       var r = origPlay.apply(this, arguments);
       if (r && typeof r.then === 'function') {
@@ -136,10 +136,10 @@
       reportedTrack = key;
       sendPlayerMessage('state', { playing: on, key: key, title: track?.title });
     }
-    var favorite = document.querySelector('.t2-nd-fav');
+    var favorite = document.querySelector('.music-fav');
     if (favorite && favorite.dataset.k !== (key || '')) updateFavorite(favorite, key);
     setPet(on ? 'play' : 'idle');
-    var discs = document.querySelectorAll('.t2-nd-disc');
+    var discs = document.querySelectorAll('.music-disc');
     for (var i = 0; i < discs.length; i++) discs[i].classList.toggle('is-playing', on);
   }
 
@@ -160,7 +160,7 @@
   function makeSkipSpan(step) {
     var s = document.createElement('button');
     s.type = 'button';
-    s.className = 'group t2-nd-ctrl t2-nd-skip';
+    s.className = 'group music-ctrl music-skip';
     s.dataset.skip = String(step);
     s.title = (step < 0 ? '后退' : '前进') + STEP + '秒';
     s.setAttribute('aria-label', (step < 0 ? '后退' : '前进') + STEP + '秒');
@@ -187,12 +187,12 @@
       if (!left || !right) return;
       if (!transport.querySelector('[data-skip="-15"]')) left.before(makeSkipSpan(-STEP));
       if (!transport.querySelector('[data-skip="15"]')) right.after(makeSkipSpan(STEP));
-      transport.classList.add('t2-nd-transport');
+      transport.classList.add('music-transport');
       return;
     }
     // 分享页的播放条异步挂载。等待真实控件，避免把顶栏的「收起播放器」误认成播放键。
     if (IS_SHARE) return;
-    if (!document.querySelector('.t2-nd-skip')) {
+    if (!document.querySelector('.music-skip')) {
       var prev = findControl('prev');
       var next = findControl('next');
       var plus = null;
@@ -219,7 +219,7 @@
   /** 资料库分享会传入存储键；本地示例也可以从分享 ID 还原。 */
   function favKeyFromLocation() {
     if (vinyl) return vinyl[2].slice(0, 2) + '/' + vinyl[2];
-    var key = new URLSearchParams(location.search).get('t2file');
+    var key = new URLSearchParams(location.search).get('musicFile');
     if (key && /^[a-f0-9]{2}\/[a-f0-9]{64}\.[a-z0-9]{1,8}$/.test(key) && key.slice(0, 2) === key.slice(3, 5)) return key;
     var m = /\/music\/share\/([^/?#]+)/.exec(location.pathname);
     var id = m && m[1];
@@ -249,7 +249,7 @@
     button.disabled = !key;
     button.title = on ? '已收藏，点按取消' : '收藏到本浏览器';
     button.setAttribute('aria-pressed', String(on));
-    var path = button.querySelector('.t2-nd-fav-path');
+    var path = button.querySelector('.music-fav-path');
     var fill = on ? '#e8a838' : 'none';
     if (path.getAttribute('fill') !== fill) path.setAttribute('fill', fill);
   }
@@ -259,11 +259,11 @@
     if (!k) return null;
     var s = document.createElement('button');
     s.type = 'button';
-    s.className = 'group t2-nd-ctrl t2-nd-fav';
+    s.className = 'group music-ctrl music-fav';
     s.setAttribute('aria-label', '收藏');
     s.innerHTML =
       '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
-      '<path class="t2-nd-fav-path" ' +
+      '<path class="music-fav-path" ' +
       'd="M12 2.8l2.8 5.6 6.2.9-4.5 4.4 1.1 6.2L12 17l-5.6 2.9 1.1-6.2-4.5-4.4 6.2-.9z" ' +
       'stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>' +
       '</svg>';
@@ -286,9 +286,9 @@
   function mountToolsRow() {
     var player = document.querySelector('.react-jinke-music-player-mobile');
     var progress = player && player.querySelector('.react-jinke-music-player-mobile-progress');
-    if (!progress || player.querySelector('.t2-nd-tools')) return;
+    if (!progress || player.querySelector('.music-tools')) return;
     var row = document.createElement('div');
-    row.className = 't2-nd-tools';
+    row.className = 'music-tools';
     var fav = makeFavSpan();
     var rate = makeRateSpan();
     var vol = makeVolSpan();
@@ -305,10 +305,10 @@
    * 差值写成行内 transform，优先级最高，不受 Navi 样式影响。
    */
   function alignSkips() {
-    // 只对齐播放条里的 ±15s（.t2-nd-skip）。倍速/音量/收藏另有自己的一行，
-    // 不参与这套对齐——之前用 .t2-nd-ctrl 全量匹配，把它们拉去跟播放条
+    // 只对齐播放条里的 ±15s（.music-skip）。倍速/音量/收藏另有自己的一行，
+    // 不参与这套对齐——之前用 .music-ctrl 全量匹配，把它们拉去跟播放条
     // 图标对齐，表现成"图标飞出几百像素、每秒重算着飘"。
-    var skips = document.querySelectorAll('.t2-nd-skip');
+    var skips = document.querySelectorAll('.music-skip');
     if (!skips.length) return;
     var refSvg =
       document.querySelector('.prev-audio svg') ||
@@ -329,7 +329,7 @@
       last = dy;
       s.style.transform = dy ? 'translateY(' + dy + 'px)' : 'none';
     }
-    window.__t2Align = { dy: last, at: Date.now() };
+    window.__musicAlign = { dy: last, at: Date.now() };
   }
 
   /* ---- 控件查找：class / title / aria-label / 图标路径 四路兜底 ---- */
@@ -389,7 +389,7 @@
   /* ---------------- 一次性探针：把真实 DOM 结构打到 nginx 日志，便于无浏览器排查 ---------------- */
   function probe() {
     if (!IS_MUSIC) return;
-    if (location.search.indexOf('t2probe') === -1) return; // 需要显式带参数才发，平时不发
+    if (location.search.indexOf('musicProbe') === -1) return; // 需要显式带参数才发，平时不发
     try {
       var controls = [];
       var list = document.querySelectorAll('[title],[aria-label]');
@@ -406,7 +406,7 @@
         var play = findControl('play');
         var prev = findControl('prev');
         var next = findControl('next');
-        var skips = document.querySelectorAll('.t2-nd-ctrl');
+        var skips = document.querySelectorAll('.music-ctrl');
         function box(el) {
           if (!el) return null;
           var r = el.getBoundingClientRect();
@@ -416,7 +416,7 @@
         var cs = par ? getComputedStyle(par) : null;
         geo = {
           v: 8,
-          align: window.__t2Align || null,
+          align: window.__musicAlign || null,
           parent: par ? par.tagName.toLowerCase() + '.' + String(par.className).slice(0, 30) : null,
           parentDisplay: cs ? cs.display + '/' + cs.alignItems + '/' + cs.flexWrap : null,
           play: box(play),
@@ -444,7 +444,7 @@
         g: geo,
         c: controls,
       };
-      var url = '/t2probe?d=' + encodeURIComponent(JSON.stringify(info));
+      var url = '/musicProbe?d=' + encodeURIComponent(JSON.stringify(info));
       (window.fetch ? fetch(url, { mode: 'no-cors', cache: 'no-store' }) : null) || null;
     } catch (e) {}
   }
@@ -455,7 +455,7 @@
 
   function readVol() {
     try {
-      var v = parseFloat(localStorage.getItem('t2Vol'));
+      var v = parseFloat(localStorage.getItem('musicVol'));
       if (isFinite(v) && v >= 0 && v <= 1) return v;
     } catch (e) {}
     return 0.9;
@@ -471,39 +471,39 @@
       } catch (e) {}
     }
     try {
-      localStorage.setItem('t2Vol', String(volValue));
+      localStorage.setItem('musicVol', String(volValue));
     } catch (e) {}
-    var range = document.querySelector('.t2-nd-vol-range');
+    var range = document.querySelector('.music-vol-range');
     if (range && Math.abs(parseFloat(range.value) - volValue) > 0.005) range.value = String(volValue);
-    var wave = document.querySelector('.t2-nd-vol-wave');
+    var wave = document.querySelector('.music-vol-wave');
     if (wave) wave.style.display = volValue > 0.001 ? '' : 'none';
   }
 
   /** 音量：小喇叭图标，点开向右弹出横向滑条 */
   function makeVolSpan() {
     var s = document.createElement('span');
-    s.className = 'group t2-nd-ctrl t2-nd-vol-inline';
+    s.className = 'group music-ctrl music-vol-inline';
     s.title = '音量';
     s.setAttribute('aria-label', '音量');
     s.innerHTML =
       '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
       '<path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>' +
-      '<path class="t2-nd-vol-wave" d="M16 8.6a4.8 4.8 0 0 1 0 6.8M18.6 6a8.2 8.2 0 0 1 0 12" ' +
+      '<path class="music-vol-wave" d="M16 8.6a4.8 4.8 0 0 1 0 6.8M18.6 6a8.2 8.2 0 0 1 0 12" ' +
       'stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>' +
       '</svg>' +
-      '<div class="t2-nd-vol-pop" hidden>' +
-      '<input class="t2-nd-vol-range" type="range" min="0" max="1" step="0.01" aria-label="音量">' +
-      '<button type="button" class="t2-nd-vol-mute" aria-label="静音">' +
+      '<div class="music-vol-pop" hidden>' +
+      '<input class="music-vol-range" type="range" min="0" max="1" step="0.01" aria-label="音量">' +
+      '<button type="button" class="music-vol-mute" aria-label="静音">' +
       '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">' +
       '<path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>' +
-      '<path class="t2-nd-vol-mute-wave" d="M16 8.6a4.8 4.8 0 0 1 0 6.8" stroke="currentColor" ' +
+      '<path class="music-vol-mute-wave" d="M16 8.6a4.8 4.8 0 0 1 0 6.8" stroke="currentColor" ' +
       'stroke-width="2" fill="none" stroke-linecap="round"/>' +
       '</svg></button>' +
       '</div>';
 
-    var pop = s.querySelector('.t2-nd-vol-pop');
-    var range = s.querySelector('.t2-nd-vol-range');
-    var mute = s.querySelector('.t2-nd-vol-mute');
+    var pop = s.querySelector('.music-vol-pop');
+    var range = s.querySelector('.music-vol-range');
+    var mute = s.querySelector('.music-vol-mute');
 
     range.value = String(readVol());
     range.addEventListener('input', function () {
@@ -530,46 +530,46 @@
     /* ---------------- 倍速（听力练习刚需） ----------------
        目标值存 localStorage，每 800ms 把所有媒体元素的倍速对齐一次
        （Howler 换轨或新元素出现也能跟上）。 */
-    var t2Rate = 1;
-    try { t2Rate = parseFloat(localStorage.getItem('t2Rate')) || 1; } catch (e) {}
-    window.__t2Rate = t2Rate;
+    var musicRate = 1;
+    try { musicRate = parseFloat(localStorage.getItem('musicRate')) || 1; } catch (e) {}
+    window.__musicRate = musicRate;
     function applyRateToMedia(media) {
-      if (media && media.playbackRate !== t2Rate) {
-        try { media.playbackRate = t2Rate; } catch (e) {}
+      if (media && media.playbackRate !== musicRate) {
+        try { media.playbackRate = musicRate; } catch (e) {}
       }
     }
-    function t2ApplyRate() {
-      window.__t2Rate = t2Rate;
+    function musicApplyRate() {
+      window.__musicRate = musicRate;
       applyRateToMedia(lastAudio);
       document.querySelectorAll('audio, video').forEach(applyRateToMedia);
     }
-    setInterval(t2ApplyRate, 800);
-    function t2CycleRate() {
+    setInterval(musicApplyRate, 800);
+    function musicCycleRate() {
       var steps = [1, 1.25, 1.5, 2, 0.75];
-      t2Rate = steps[(steps.indexOf(t2Rate) + 1) % steps.length];
-      try { localStorage.setItem('t2Rate', String(t2Rate)); } catch (e) {}
-      t2ApplyRate();
-      var label = document.getElementById('t2-rate-label');
-      if (label) label.textContent = t2Rate + 'x';
-      var span = document.querySelector('.t2-nd-rate');
-      if (span) span.title = '当前倍速 ' + t2Rate + 'x，点按切换';
+      musicRate = steps[(steps.indexOf(musicRate) + 1) % steps.length];
+      try { localStorage.setItem('musicRate', String(musicRate)); } catch (e) {}
+      musicApplyRate();
+      var label = document.getElementById('music-rate-label');
+      if (label) label.textContent = musicRate + 'x';
+      var span = document.querySelector('.music-rate');
+      if (span) span.title = '当前倍速 ' + musicRate + 'x，点按切换';
     }
 
     /** 倍速：跟 ±15s 同款的 span>svg 文字控件，点一下换下一档 */
     function makeRateSpan() {
       var s = document.createElement('span');
-      s.className = 'group t2-nd-ctrl t2-nd-rate';
+      s.className = 'group music-ctrl music-rate';
       s.title = '听力倍速：点按切换（0.75/1/1.25/1.5/2）';
       s.setAttribute('aria-label', '播放倍速');
       s.innerHTML =
         '<svg width="34" height="22" viewBox="0 0 34 22" aria-hidden="true" focusable="false">' +
-        '<text id="t2-rate-label" x="17" y="15" text-anchor="middle" font-size="12" font-weight="700" ' +
+        '<text id="music-rate-label" x="17" y="15" text-anchor="middle" font-size="12" font-weight="700" ' +
         'font-family="system-ui,-apple-system,Segoe UI,sans-serif" fill="currentColor" letter-spacing="-0.3">' +
-        t2Rate +
+        musicRate +
         'x</text></svg>';
       s.addEventListener('click', function (e) {
         e.stopPropagation();
-        t2CycleRate();
+        musicCycleRate();
       });
       return s;
     }
@@ -578,10 +578,10 @@
 
   // 返回和收起按钮位于右上角。
   function topBar() {
-    var bar = document.querySelector('.t2-nd-top');
+    var bar = document.querySelector('.music-top');
     if (!bar) {
       bar = document.createElement('div');
-      bar.className = 't2-nd-top';
+      bar.className = 'music-top';
       document.body.appendChild(bar);
     }
     return bar;
@@ -589,12 +589,12 @@
 
   function mountBack() {
     if (!IS_MUSIC) return;
-    if (document.querySelector('.t2-nd-back')) return;
+    if (document.querySelector('.music-back')) return;
     var back = document.createElement(parentOrigin ? 'button' : 'a');
-    back.className = 't2-nd-back';
+    back.className = 'music-back';
     if (parentOrigin) {
       back.type = 'button';
-      back.classList.add('t2-nd-collapse');
+      back.classList.add('music-collapse');
       back.setAttribute('aria-label', '收起播放器');
       back.title = '收起播放器';
       back.innerHTML = '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 6 6 6-6M6 13l6 6 6-6"/></svg>';
@@ -610,12 +610,12 @@
   function mountFooter() {
     if (!IS_SHARE || parentOrigin) return;
     var player = document.querySelector('.react-jinke-music-player-mobile');
-    if (!player || player.querySelector('.t2-nd-footer')) return;
+    if (!player || player.querySelector('.music-footer')) return;
     var footer = document.createElement('footer');
-    footer.className = 't2-nd-footer';
-    footer.innerHTML = '<span>© 2026 备考资料导航</span><a class="t2-nd-icp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer" hidden></a>';
+    footer.className = 'music-footer';
+    footer.innerHTML = '<span>© 2026 备考资料导航</span><a class="music-icp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer" hidden></a>';
     player.appendChild(footer);
-    fillIcpLink(footer.querySelector('.t2-nd-icp'));
+    fillIcpLink(footer.querySelector('.music-icp'));
   }
 
   /* 备案号来自站点 API（服务端环境变量），仓库不存真实值 */
@@ -630,7 +630,7 @@
 
   function petPos() {
     try {
-      var raw = localStorage.getItem('t2PetPos');
+      var raw = localStorage.getItem('musicPetPos');
       if (raw) return JSON.parse(raw);
     } catch (e) {}
     return matchMedia('(max-width: 640px), (max-height: 500px)').matches
@@ -640,7 +640,7 @@
 
   function savePetPos(p) {
     try {
-      localStorage.setItem('t2PetPos', JSON.stringify(p));
+      localStorage.setItem('musicPetPos', JSON.stringify(p));
     } catch (e) {}
   }
 
@@ -689,7 +689,7 @@
     if (pet || !document.body) return;
     if (petOff()) return;
     pet = document.createElement('img');
-    pet.className = 't2-nd-pet';
+    pet.className = 'music-pet';
     pet.alt = '';
     pet.draggable = false;
     pet.src = src;
@@ -701,7 +701,7 @@
 
     petClose = document.createElement('button');
     petClose.type = 'button';
-    petClose.className = 't2-nd-pet-close';
+    petClose.className = 'music-pet-close';
     petClose.textContent = '\u00d7';
     petClose.title = '\u9690\u85cf\u684c\u5ba0';
     petClose.setAttribute('aria-label', '\u9690\u85cf\u684c\u5ba0');
@@ -798,13 +798,13 @@
   /* ---------------- 启动 ---------------- */
 
   function mountThemeToggle() {
-    if (!IS_MUSIC || document.body.hasAttribute('data-file-preview') || document.querySelector('.t2-nd-theme')) return;
+    if (!IS_MUSIC || document.body.hasAttribute('data-file-preview') || document.querySelector('.music-theme')) return;
     var button = document.createElement('button');
     button.type = 'button';
-    button.className = 't2-nd-back t2-nd-theme';
+    button.className = 'music-back music-theme';
     button.setAttribute('data-theme-toggle', '');
     button.setAttribute('aria-label', '切换至暗色');
-    button.innerHTML = '<svg class="t2-theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg><svg class="t2-theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>';
+    button.innerHTML = '<svg class="music-theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg><svg class="music-theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>';
     document.body.appendChild(button);
     if (window.tree2Theme) window.tree2Theme.refresh();
   }
@@ -866,8 +866,8 @@
     sendPlayerMessage('minimize');
   }, true);
 
-  // 调试口：控制台执行 window.__t2Debug()
-  window.__t2Debug = function () {
+  // 调试口：控制台执行 window.__musicDebug()
+  window.__musicDebug = function () {
     var a = audioEl();
     var prev = findControl('prev');
     var next = findControl('next');
@@ -881,8 +881,8 @@
       isPlaying: isPlaying(),
       pet: !!pet,
       petOff: petOff(),
-      skipInline: !!document.querySelector('.t2-nd-skip'),
-      backBtn: !!document.querySelector('.t2-nd-back'),
+      skipInline: !!document.querySelector('.music-skip'),
+      backBtn: !!document.querySelector('.music-back'),
       foundPrev: prev ? prev.tagName + '.' + String(prev.className).slice(0, 30) : null,
       foundNext: next ? next.tagName + '.' + String(next.className).slice(0, 30) : null,
       foundPlay: play ? play.tagName + '.' + String(play.className).slice(0, 30) : null,

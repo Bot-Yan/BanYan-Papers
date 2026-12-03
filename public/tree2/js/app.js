@@ -6,7 +6,7 @@
 //   * 在线状态来自 /api/tree2/storage：有真实字节的文件才能预览/下载，其余走网盘兜底。
 
 // 版本号：改动这三个文件时同步递增，让浏览器一定拿到新的（见 index.html 里的 ?v=）。
-import { listGroups, loadGroupIndex, loadBatch, searchGroup, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261130-fav';
+import { listCollections, loadCollectionIndex, loadItem, searchCollection, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261130-fav';
 import { kindOf, canRender, extOf, render, disposePdf, disposeWord } from './preview.js?v=20261116-word-layout';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -37,14 +37,14 @@ if (p2ToggleBtn) {
 }
 
 const state = {
-  groups: [],
-  group: null, // 当前分组的元数据（groups.json 里的一条）
+  collections: [],
+  collection: null, // 当前分组的元数据（collections.json 里的一条）
   manifest: null, // 当前分组的轻量索引（集合树按需懒加载，搜索/收藏时才拉全量）
   fullLoaded: null, // 已拉过整份清单的分组（搜索/收藏/文件深链用）
   query: { s: '2026', p: '', q: '', k: '', fav: '' },
   open: new Set(), // 展开中的目录路径
   sort: pref.get('sort', 'date') === 'tree' ? 'date' : pref.get('sort', 'date'), // date | name | size
-  filters: { stage: pref.get('stage', ''), kind: pref.get('kind', '') },
+  filters: { section: pref.get('section', ''), kind: pref.get('kind', '') },
 };
 
 // ---------------------------------------------------------------- 工具
@@ -145,41 +145,41 @@ function seg(path) {
 const joinPath = (a, b) => (a ? `${a}/${b}` : b);
 const parentOf = (p) => seg(p).slice(0, -1).join('/');
 
-/** 阶段是虚拟层：路径写成 stage:A，集合本身仍是 A1福州一检…（旧链接不受影响）。 */
-const STAGE = 'stage:';
-const isStage = (p) => typeof p === 'string' && p.startsWith(STAGE);
-const stageKey = (p) => p.slice(STAGE.length);
-const stagePath = (s) => `${STAGE}${s}`;
+/** 阶段是虚拟层：路径写成 section:A，集合本身仍是 A1福州一检…（旧链接不受影响）。 */
+const SECTION = 'section:';
+const isSection = (p) => typeof p === 'string' && p.startsWith(SECTION);
+const sectionKey = (p) => p.slice(SECTION.length);
+const sectionPath = (s) => `${SECTION}${s}`;
 
 /** 一个阶段的虚拟节点：子节点就是该阶段的集合。 */
-function stageNode(s) {
-  const meta = (state.manifest && state.manifest.stages && state.manifest.stages[s]) || { name: s };
-  const batches = (state.manifest ? state.manifest.batches : []).filter((b) => b.stage === s);
+function sectionNode(s) {
+  const meta = (state.manifest && state.manifest.sections && state.manifest.sections[s]) || { name: s };
+  const items = (state.manifest ? state.manifest.items : []).filter((b) => b.section === s);
   return {
     n: `${s} · ${meta.name || ''}`.trim(),
     t: 'd',
-    stage: s,
+    section: s,
     note: meta.note || '',
     // 子节点是批次根，把 files 一并挂上去：懒加载时前端要靠它显示数量
-    c: batches.map((b) => ({ ...b.tree, files: b.files, online: b.online })),
+    c: items.map((b) => ({ ...b.tree, files: b.files, online: b.online })),
   };
 }
 
-const batchByName = (name) => (state.manifest ? state.manifest.batches.find((b) => b.name === name) : null);
+const itemByName = (name) => (state.manifest ? state.manifest.items.find((b) => b.name === name) : null);
 
-/** 按路径找到节点：支持 stage:A、集合名、集合/子目录… */
+/** 按路径找到节点：支持 section:A、集合名、集合/子目录… */
 function nodeAt(path) {
   if (!state.manifest) return null;
   if (!path) return rootOf();
-  if (isStage(path)) {
-    const s = stageKey(path);
-    const has = (state.manifest.stages && state.manifest.stages[s]) || state.manifest.batches.some((b) => b.stage === s);
-    return has ? stageNode(s) : null;
+  if (isSection(path)) {
+    const s = sectionKey(path);
+    const has = (state.manifest.sections && state.manifest.sections[s]) || state.manifest.items.some((b) => b.section === s);
+    return has ? sectionNode(s) : null;
   }
   const parts = seg(path);
-  const batch = batchByName(parts[0]);
-  if (!batch) return null;
-  let node = batch.tree;
+  const item = itemByName(parts[0]);
+  if (!item) return null;
+  let node = item.tree;
   for (const s of parts.slice(1)) {
     if (!node || node.t !== 'd') return null;
     node = (node.c || []).find((c) => c.t === 'd' && c.n === s);
@@ -190,12 +190,12 @@ function nodeAt(path) {
 /** 上一级：子目录 → 集合 → 阶段 → 首页。 */
 function parentPath(p) {
   if (!p) return '';
-  if (isStage(p)) return '';
+  if (isSection(p)) return '';
   const parts = seg(p);
   if (parts.length > 1) return parts.slice(0, -1).join('/');
-  const b = batchByName(parts[0]);
+  const b = itemByName(parts[0]);
   // 单集合阶段没有显式的阶段页，上一级直接回根
-  return b && !isSoloStage(b.stage) ? stagePath(b.stage) : '';
+  return b && !isSoloSection(b.section) ? sectionPath(b.section) : '';
 }
 
 /**
@@ -205,31 +205,31 @@ function parentPath(p) {
  * 即使当前只有 1 个集合也必须保留「冲刺卷」这层——否则用户看不出它属于哪类，
  * 而且和 2026 届（Z 有 6 个集合，正常显示分组）表现不一致。
  */
-function isSoloStage(s) {
+function isSoloSection(s) {
   if (!state.manifest) return false;
   if (s === 'Z') return false;
-  return state.manifest.batches.filter((b) => b.stage === s).length === 1;
+  return state.manifest.items.filter((b) => b.section === s).length === 1;
 }
 
 /** 面包屑：每一层都带可点的路径。 */
 function crumbTrail(p) {
   const out = [];
   if (!p) return out;
-  if (isStage(p)) {
-    const s = stageKey(p);
+  if (isSection(p)) {
+    const s = sectionKey(p);
     // 单集合阶段：面包屑直接写集合名，不出现「省外 阶段」这层
-    out.push({ label: isSoloStage(s) ? (state.manifest.stages?.[s]?.name || s) : `${s} 阶段`, path: stagePath(s) });
+    out.push({ label: isSoloSection(s) ? (state.manifest.sections?.[s]?.name || s) : `${s} 阶段`, path: sectionPath(s) });
     return out;
   }
   const parts = seg(p);
-  const b = batchByName(parts[0]);
-  if (b && !isSoloStage(b.stage)) out.push({ label: `${b.stage} 阶段`, path: stagePath(b.stage) });
+  const b = itemByName(parts[0]);
+  if (b && !isSoloSection(b.section)) out.push({ label: `${b.section} 阶段`, path: sectionPath(b.section) });
   parts.forEach((name, i) => out.push({ label: name, path: parts.slice(0, i + 1).join('/') }));
   return out;
 }
 
 /** 子节点路径：阶段的子节点是集合（用集合名），其余按目录层级拼。 */
-const childPath = (parent, child) => (isStage(parent) ? child.n : joinPath(parent, child.n));
+const childPath = (parent, child) => (isSection(parent) ? child.n : joinPath(parent, child.n));
 
 /** 目录/文件是否符合当前搜索与类型筛选；返回 null 表示被过滤掉，否则返回命中计数。 */
 function matchNode(node, q, kind, pathPy = '') {
@@ -270,48 +270,48 @@ function flatten(node, base) {
 // 在线标记由服务端写在文件节点上（有真实字节 → o=1），不再单独拉存储键列表
 const isOnline = (f) => Boolean(f && f.k && f.o === 1);
 
-const batchInFlight = new Map();
+const itemInFlight = new Map();
 
 /** 集合子树懒加载：左树展开/目录页只拉对应集合（gzip 后中位 ~2KB）。 */
-async function ensureBatch(batchNode) {
-  if (batchNode.c) return;
-  const group = state.query.s;
-  const key = `${group}/${batchNode.folderId || batchNode.n}`;
-  const pending = batchInFlight.get(key);
+async function ensureItem(itemNode) {
+  if (itemNode.c) return;
+  const collection = state.query.s;
+  const key = `${collection}/${itemNode.folderId || itemNode.n}`;
+  const pending = itemInFlight.get(key);
   if (pending) return pending;
-  const p = loadBatch(group, batchNode.folderId || batchNode.n)
+  const p = loadItem(collection, itemNode.folderId || itemNode.n)
     .then((data) => {
-      batchNode.c = (data.tree && data.tree.c) || [];
-      if (data.tree && data.tree.p) batchNode.p = data.tree.p;
-      batchInFlight.delete(key);
+      itemNode.c = (data.tree && data.tree.c) || [];
+      if (data.tree && data.tree.p) itemNode.p = data.tree.p;
+      itemInFlight.delete(key);
     })
     .catch((e) => {
-      batchInFlight.delete(key);
+      itemInFlight.delete(key);
       throw e;
     });
-  batchInFlight.set(key, p);
+  itemInFlight.set(key, p);
   return p;
 }
 
 const searchInFlight = new Map();
 
 /** 服务端搜索：把返回的剪枝集合子树合并进当前索引，左树/右侧都只显示命中内容。 */
-async function ensureSearch(group, q) {
+async function ensureSearch(collection, q) {
   // 同一个词已合并过就不再请求（打字防抖后连续 renderAll 会重复进来）
   if (state.manifest.searchMerged && state.manifest.searchQ === q) return;
   // 同词并发去重：上一次请求还没回来时，后续 renderAll 共用同一个 promise
-  const key = `${group}/${q}`;
+  const key = `${collection}/${q}`;
   const pending = searchInFlight.get(key);
   if (pending) return pending;
   const task = (async () => {
-    const data = await searchGroup(group, q);
+    const data = await searchCollection(collection, q);
     // 请求期间可能已经切到别的分组：那时 state.manifest 是另一份索引，
     // 把这些集合的剪枝结果写进去会把旧分组的命中混进新分组的目录树。
-    if (String(state.query.s) !== String(group) || !state.manifest) return;
-    for (const b of state.manifest.batches) {
+    if (String(state.query.s) !== String(collection) || !state.manifest) return;
+    for (const b of state.manifest.items) {
       // 无条件暂存现状（含还没懒加载、tree.c 为 undefined 的集合），退出搜索时原样还原
       b.treeStash = b.tree.c;
-      const sb = data.batches.find((x) => x.name === b.name);
+      const sb = data.items.find((x) => x.name === b.name);
       b.tree.c = sb ? sb.tree.c : undefined;
     }
     state.manifest.searchMerged = true;
@@ -328,7 +328,7 @@ async function ensureSearch(group, q) {
 /** 退出搜索：把搜索期间被剪枝覆盖的集合子树还原成原样（undefined → 回到懒加载态）。 */
 function restoreSearch() {
   if (!state.manifest || !state.manifest.searchMerged) return;
-  for (const b of state.manifest.batches) {
+  for (const b of state.manifest.items) {
     if ('treeStash' in b) {
       b.tree.c = b.treeStash;
       delete b.treeStash;
@@ -363,7 +363,7 @@ function readUrl(restore = false) {
   const u = new URLSearchParams(location.search);
   state.query = {
     // 没有明确 ?s= 时先空着，boot 里等分组列表拿到后选「最新分组」或上次浏览的分组
-    s: u.get('s') || pref.get('group', ''),
+    s: u.get('s') || pref.get('collection', ''),
     p: restore ? u.get('p') ?? hashPath() : '',
     q: restore ? u.get('q') || '' : '',
     k: restore ? u.get('k') || '' : '',
@@ -394,7 +394,7 @@ function go(patch, push = true) {
   // 跳去浏览内容时自动退出收藏视图（除非本次明确要的是收藏）
   if (patch.fav === undefined && patch.p !== undefined) state.query.fav = '';
   if (patch.p !== undefined) state.query.p = patch.p;
-  pref.set('group', state.query.s);
+  pref.set('collection', state.query.s);
   writeUrl(push);
   renderAll();
   // 手机上选定了目录就退出搜索态：搜索框落回页面底部，目录树收起，让位给文件列表
@@ -528,16 +528,16 @@ async function boot() {
   if (pref.get('searchHintSeen', false)) $('#search-form')?.classList.add('t2-search-hint-off');
   try {
     renderKindChips();
-    state.groups = await listGroups();
+    state.collections = await listCollections();
     wire();
     // 地址里带了具体分组（或上次浏览过）→ 直接进该分组的资料库；
     // 什么都没有 → 站点主页（像老 tree 的 index：品牌 + 分组卡片）
-    if (state.query.s && state.groups.some((s) => String(s.id) === state.query.s)) {
-      await openGroup(state.query.s);
+    if (state.query.s && state.collections.some((s) => String(s.id) === state.query.s)) {
+      await openCollection(state.query.s);
       renderGroups();
       await renderAll();
       if (!restoreViewer()) writeUrl(false);
-      pref.set('group', state.query.s);
+      pref.set('collection', state.query.s);
     } else {
       enterSiteHome();
     }
@@ -568,7 +568,7 @@ function leaveSiteHome() {
 function renderSiteHome() {
   const main = $('#page');
   if (!main) return;
-  const cards = state.groups
+  const cards = state.collections
     .map(
       (s) => `
       <a class="t2-group-card" href="/?s=${esc(s.id)}" data-s="${esc(s.id)}">
@@ -579,14 +579,14 @@ function renderSiteHome() {
       </a>`,
     )
     .join('');
-  const last = pref.get('group', '');
-  const lastGroup = state.groups.find((s) => String(s.id) === String(last));
+  const last = pref.get('collection', '');
+  const lastCollection = state.collections.find((s) => String(s.id) === String(last));
   main.innerHTML = `
     <section class="t2-site-hero">
       <div class="t2-kicker">福建高考 · 备考资料库</div>
       <h1 class="t2-title">少一点找题，<br>多一点<em>安心备考。</em></h1>
       <p class="t2-deck">把省内各分组备考资料整理在一起：原卷、答案、听力与解析，<br>按考试集合归档，选好分组一站直达。</p>
-      ${lastGroup ? `<a class="t2-btn primary" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;text-decoration:none" href="/?s=${esc(lastGroup.id)}">继续浏览 ${esc(lastGroup.title || lastGroup.id)} →</a>` : ''}
+      ${lastCollection ? `<a class="t2-btn primary" style="display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;text-decoration:none" href="/?s=${esc(lastCollection.id)}">继续浏览 ${esc(lastCollection.title || lastCollection.id)} →</a>` : ''}
     </section>
     <section class="t2-site-groups">
       <h3 style="font-family:var(--serif);margin:0 0 12px">从你的分组开始</h3>
@@ -596,26 +596,26 @@ function renderSiteHome() {
   main.querySelectorAll('[data-s]').forEach((a) =>
     a.addEventListener('click', (e) => {
       e.preventDefault();
-      switchGroup(a.dataset.s);
+      switchCollection(a.dataset.s);
     }),
   );
 }
 
-async function openGroup(id) {
+async function openCollection(id) {
   const target = String(id);
   // 先只取数据、不碰全局状态：切分组是并发的，2026 的清单可能比 2027 后回来。
-  // 旧写法在 await 前就写 state.query.s / state.group，后到的响应会把 manifest 换成旧分组的，
+  // 旧写法在 await 前就写 state.query.s / state.collection，后到的响应会把 manifest 换成旧分组的，
   // 结果顶栏高亮 2027、目录树是 2026、入库状态又来自 2027。这里等数据到手再一次性提交。
   let index;
   try {
     // 首屏只拉轻量索引（集合名单 + 计数 + 最近新增），点开哪个集合再拉哪个集合
-    index = await loadGroupIndex(target);
+    index = await loadCollectionIndex(target);
   } catch (e) {
     // 往上抛，让 boot() 统一处理——否则后面 renderGroups/renderAll 会在没有清单的状态下空跑
     throw new Error(`该分组的清单还没生成：${e.message}`);
   }
   state.query.s = target;
-  state.group = state.groups.find((s) => String(s.id) === target) || { id: target, title: `${target} 届` };
+  state.collection = state.collections.find((s) => String(s.id) === target) || { id: target, title: `${target} 届` };
   state.manifest = index;
   // 只展开 URL 里指定的那层；不再默认展开第一个集合——
   // A1 一旦自动展开就会铺开三十多个文件，后面的集合全被挤到屏幕外。
@@ -647,23 +647,23 @@ function showFatal(msg) {
 
 /** 顶栏分组切换。 */
 function renderGroups() {
-  const box = $('#groups');
+  const box = $('#collections');
   if (!box) return;
-  box.innerHTML = state.groups
+  box.innerHTML = state.collections
     .map((s) => `<button class="t2-group" type="button" data-s="${esc(s.id)}" aria-current="${String(s.id) === state.query.s}">${esc(s.title)}</button>`)
     .join('');
   box.onclick = (e) => {
     const b = e.target.closest('[data-s]');
-    if (b) switchGroup(b.dataset.s);
+    if (b) switchCollection(b.dataset.s);
   };
 }
 
-async function switchGroup(id) {
+async function switchCollection(id) {
   if (String(id) === state.query.s) return;
   const want = String(id);
   leaveSiteHome();
   try {
-    await openGroup(want);
+    await openCollection(want);
   } catch (e) {
     // 服务重启/网络抖动时给句话，别静默得像按钮坏了
     toast(`切换到 ${want} 分组失败：${e.message || e}`, true);
@@ -696,7 +696,7 @@ function renderTree() {
   const needFilter = Boolean(q || kind);
   if (needFilter) {
     // 搜索时摊平到"集合"这一层，命中列表更直观（不再套阶段）
-    for (const b of state.manifest.batches) {
+    for (const b of state.manifest.items) {
       const m = matchNode(b.tree, q, kind);
       if (!m) continue;
       list.appendChild(renderNode(b.tree, b.tree.n, 1, m.files, true));
@@ -705,27 +705,27 @@ function renderTree() {
     // 默认按阶段分组：A / B / C … 每个阶段下挂它的集合。
     // 例外：阶段下只有一个集合时不再套一层虚拟目录——否则会显示成
     // 「省外 · 高考真题 / 高考真题」这种一进一出的重复嵌套，直接把集合摆在根上。
-    const byStage = new Map();
-    for (const b of state.manifest.batches) {
-      const k = b.stage;
-      if (!byStage.has(k)) byStage.set(k, []);
-      byStage.get(k).push(b);
+    const bySection = new Map();
+    for (const b of state.manifest.items) {
+      const k = b.section;
+      if (!bySection.has(k)) bySection.set(k, []);
+      bySection.get(k).push(b);
     }
-    for (const [s, batches] of byStage) {
-      // 「单集合阶段」的判定必须走 isSoloStage()，不能只看 batches.length：
+    for (const [s, items] of bySection) {
+      // 「单集合阶段」的判定必须走 isSoloSection()，不能只看 items.length：
       // Z 是分类标记（学科专练），即使只有一个集合也要保留「Z 阶段」这层，
       // 否则它会像普通集合一样摆在根上，和 A/B/C 的层级不一致。
-      if (isSoloStage(s)) {
-        const b = batches[0];
-        // 计数用服务端预计算的 batchFiles（索引里就有），不要用 countFiles(b.tree)：
+      if (isSoloSection(s)) {
+        const b = items[0];
+        // 计数用服务端预计算的 files（索引里就有），不要用 countFiles(b.tree)：
         // 后者只数已加载的子节点，懒加载下没点开过的批次一律显示 0。
-        list.appendChild(renderNode(b.tree, b.tree.n, 1, batchFileCount(b), false));
+        list.appendChild(renderNode(b.tree, b.tree.n, 1, itemFileCount(b), false));
         continue;
       }
-      const sn = stageNode(s);
+      const sn = sectionNode(s);
       // 阶段行的计数 = 其下所有批次的文件总和，同样取自索引，不依赖懒加载
-      const total = batches.reduce((n, b) => n + batchFileCount(b), 0);
-      list.appendChild(renderNode(sn, stagePath(s), 1, total, false));
+      const total = items.reduce((n, b) => n + itemFileCount(b), 0);
+      list.appendChild(renderNode(sn, sectionPath(s), 1, total, false));
     }
   }
   if (!list.children.length) list.innerHTML = `<div class="t2-empty">没有匹配的文件${q ? `：「${esc(state.query.q)}」` : ''}</div>`;
@@ -751,16 +751,16 @@ function countFiles(node) {
  * （tree.c 是 undefined，展开时才拉）。所以左树在没点开过任何批次时，
  * 每个阶段/集合后面全是 0 —— 看起来像「资料库是空的」。
  */
-function batchFileCount(batch) {
-  if (!batch) return 0;
-  if (typeof batch.files === 'number') return batch.files;
+function itemFileCount(item) {
+  if (!item) return 0;
+  if (typeof item.files === 'number') return item.files;
   // 兜底：闭包里传进来的是 tree 节点时，按名字回索引里找
-  const name = batch.n || (batch.tree && batch.tree.n);
-  const hit = state.manifest && state.manifest.batches
-    ? state.manifest.batches.find((x) => x.name === name || (x.tree && x.tree.n === name))
+  const name = item.n || (item.tree && item.tree.n);
+  const hit = state.manifest && state.manifest.items
+    ? state.manifest.items.find((x) => x.name === name || (x.tree && x.tree.n === name))
     : null;
   if (hit && typeof hit.files === 'number') return hit.files;
-  return countFiles(batch.tree || batch);
+  return countFiles(item.tree || item);
 }
 
 /**
@@ -867,7 +867,7 @@ function renderNode(node, path, depth, count, needFilter) {
         for (const c of node.c || []) {
           // 目录节点的计数同样别用 countFiles：阶段下的子节点就是批次根，
           // 懒加载没展开时它的 c 是 undefined，countFiles 会给出 0。
-          const m = needFilter ? matchNode(c, q, kind) : { files: c.t === 'd' ? batchFileCount(c) : 1 };
+          const m = needFilter ? matchNode(c, q, kind) : { files: c.t === 'd' ? itemFileCount(c) : 1 };
           if (!m) continue;
           kids.appendChild(c.t === 'd' ? renderNode(c, childPath(path, c), depth + 1, m.files, needFilter) : renderFileNode(c, path));
         }
@@ -875,7 +875,7 @@ function renderNode(node, path, depth, count, needFilter) {
       // 集合根的子树还没加载（懒加载）→ 先拉这个集合再铺开
       if (!node.c && node.folderId) {
         kids.innerHTML = '<div class="t2-empty">正在加载…</div>';
-        ensureBatch(node).then(fill).catch(() => { kids.innerHTML = '<div class="t2-empty">加载失败，请再点一次</div>'; });
+        ensureItem(node).then(fill).catch(() => { kids.innerHTML = '<div class="t2-empty">加载失败，请再点一次</div>'; });
       } else {
         fill();
       }
@@ -943,10 +943,10 @@ function renderMain() {
   if (state.query.q) return renderSearchResults(main);
   if (state.query.fav) return renderFavorites(main);
   if (!path) return renderHome(main);
-  if (isStage(path)) {
+  if (isSection(path)) {
     const node = nodeAt(path);
     if (!node) return renderHome(main);
-    return renderStage(main, path, node);
+    return renderSection(main, path, node);
   }
 
   const node = nodeAt(path);
@@ -957,23 +957,23 @@ function renderMain() {
   }
   if (!node) {
     const parent = parentPath(path);
-    if (isStage(parent)) return renderStage(main, parent, nodeAt(parent));
+    if (isSection(parent)) return renderSection(main, parent, nodeAt(parent));
     return renderFolder(main, parent, parent ? nodeAt(parent) : rootOf(), '');
   }
   return renderFolder(main, path, node, '');
 }
 
 function rootOf() {
-  return { n: state.manifest.title, t: 'd', c: state.manifest.batches.map((b) => b.tree) };
+  return { n: state.manifest.title, t: 'd', c: state.manifest.items.map((b) => b.tree) };
 }
 
 /** 阶段汇总页：A / B / C … 列出该阶段下所有集合。 */
-function renderStage(main, path, node) {
-  const s = stageKey(path);
-  const meta = (state.manifest.stages && state.manifest.stages[s]) || { name: s };
-  const batches = state.manifest.batches.filter((b) => b.stage === s);
-  const files = batches.reduce((n, b) => n + (b.files || 0), 0);
-  const bytes = batches.reduce((n, b) => n + (b.bytes || 0), 0);
+function renderSection(main, path, node) {
+  const s = sectionKey(path);
+  const meta = (state.manifest.sections && state.manifest.sections[s]) || { name: s };
+  const items = state.manifest.items.filter((b) => b.section === s);
+  const files = items.reduce((n, b) => n + (b.files || 0), 0);
+  const bytes = items.reduce((n, b) => n + (b.bytes || 0), 0);
   const trail = crumbTrail(path);
 
   main.innerHTML = `
@@ -981,18 +981,18 @@ function renderStage(main, path, node) {
       <div class="t2-kicker">
         <a href="#" data-crumb="">${esc(state.manifest.title)}</a>${trail.map((c) => ` / <a href="#" data-crumb="${esc(c.path)}">${esc(c.label)}</a>`).join('')}
       </div>
-      <h1 class="t2-title">${esc(s)} · ${esc(meta.name || '')} <em>${batches.length}</em></h1>
-      <p class="t2-deck">${batches.length} 场考试 · ${files} 条资料 · ${fmtSize(bytes)}${meta.note ? ` · ${esc(meta.note)}` : ''}</p>
+      <h1 class="t2-title">${esc(s)} · ${esc(meta.name || '')} <em>${items.length}</em></h1>
+      <p class="t2-deck">${items.length} 场考试 · ${files} 条资料 · ${fmtSize(bytes)}${meta.note ? ` · ${esc(meta.note)}` : ''}</p>
     </section>
     <div class="t2-bar">
       <button class="t2-btn" type="button" data-act="crumb" data-to="">↑ 上一级（${esc(state.manifest.title)}）</button>
       <span class="t2-grow"></span>
       <span class="t2-deck" style="font-size:12.5px">点集合进入文件列表</span>
     </div>
-    <ul class="t2-batches"></ul>`;
+    <ul class="t2-items"></ul>`;
 
-  const ul = main.querySelector('.t2-batches');
-  for (const b of batches) {
+  const ul = main.querySelector('.t2-items');
+  for (const b of items) {
     const li = document.createElement('li');
     li.className = 't2-batch';
     const online = b.online ?? (b.tree.c || []).filter((c) => c.t === 'f' && isOnline(c)).length;
@@ -1005,7 +1005,7 @@ function renderStage(main, path, node) {
     bindTap(li, () => go({ p: b.name }));
     ul.appendChild(li);
   }
-  if (!batches.length) ul.innerHTML = `<li class="t2-empty">这个阶段还没有集合</li>`;
+  if (!items.length) ul.innerHTML = `<li class="t2-empty">这个阶段还没有集合</li>`;
 
   main.querySelectorAll('[data-crumb]').forEach((a) =>
     a.addEventListener('click', (e) => {
@@ -1032,7 +1032,7 @@ function renderSearchResults(main) {
       }
     }
   };
-  for (const b of state.manifest.batches) walk(b.tree, b.name, b.tree.p || '');
+  for (const b of state.manifest.items) walk(b.tree, b.name, b.tree.p || '');
   hits.sort((a, b) => (a.path + a.file.n).localeCompare(b.path + b.file.n, 'zh-Hans-CN', { numeric: true }));
   const bytes = hits.reduce((n, h) => n + (h.file.s || 0), 0);
   const online = hits.filter((h) => isOnline(h.file)).length;
@@ -1064,7 +1064,7 @@ async function renderFavorites(main) {
   try {
     if (favSet.size) {
       const data = await resolveFavorites([...favSet]);
-      for (const f of data.found || []) hits.push({ file: f, path: f.path, group: String(f.group) });
+      for (const f of data.found || []) hits.push({ file: f, path: f.path, collection: String(f.collection) });
     }
   } catch (e) {
     toast(`收藏加载失败：${e.message || e}`, true);
@@ -1087,28 +1087,28 @@ async function renderFavorites(main) {
     ul.innerHTML = '<li class="t2-empty">还没有收藏。点击资料库里文件名旁的星标即可收藏。</li>';
     return;
   }
-  for (const h of hits) ul.appendChild(fileRow(h.file, h.path, false, h.group));
+  for (const h of hits) ul.appendChild(fileRow(h.file, h.path, false, h.collection));
   main.querySelector('[data-act="fav-back"]').onclick = () => go({ fav: '', p: '' });
 }
 
 function renderHome(main) {
   const t = state.manifest.totals;
   const kinds = state.manifest.kinds || {};
-  const stages = state.manifest.stages || {};
-  const group = state.manifest.group || state.query.s;
-  const title = state.manifest.title || `${group}`;
-  const byStage = {};
-  for (const b of state.manifest.batches) byStage[b.stage] = (byStage[b.stage] || 0) + 1;
+  const sections = state.manifest.sections || {};
+  const collection = state.manifest.collection || state.query.s;
+  const title = state.manifest.title || `${collection}`;
+  const bySection = {};
+  for (const b of state.manifest.items) bySection[b.section] = (bySection[b.section] || 0) + 1;
   const freshLimit = 12;
   // 最近新增由服务端在轻量索引里算好；懒加载后主页手里没有整棵树
   const fresh = (state.manifest.recent || []).map((r) => ({ file: r, path: r.folder || '' }));
   main.innerHTML = `
     <section class="t2-hero">
       <div class="t2-kicker">资料库 · ${esc(title)}</div>
-      <h1 class="t2-title">福建高考备考资料 <em>${esc(group)}</em></h1>
+      <h1 class="t2-title">福建高考备考资料 <em>${esc(collection)}</em></h1>
       <p class="t2-deck">按考试集合归档：原卷、答案、听力、解析。左侧目录树逐层展开；有真实文件入库的条目可以<strong>在线预览</strong>（PDF / Word / 图片免下载），没有的走网盘。</p>
       <div class="t2-stats">
-        <div class="t2-stat"><b>${t.batches ?? state.manifest.batches.length}</b><span>场考试</span></div>
+        <div class="t2-stat"><b>${t.items ?? state.manifest.items.length}</b><span>场考试</span></div>
         <div class="t2-stat"><b>${t.files}</b><span>条资料</span></div>
         <div class="t2-stat"><b>${fmtSize(t.bytes)}</b><span>原始体积</span></div>
         <div class="t2-stat"><b>${t.online ?? 0}</b><span>个文件可预览</span></div>
@@ -1135,14 +1135,14 @@ function renderHome(main) {
       </ol>
       <h3 style="font-family:var(--serif);margin:26px 0 10px">按阶段</h3>
       <div class="t2-grid3">
-        ${Object.entries(byStage)
-          .map(([stage, n]) => {
-            const meta = stages[stage] || { name: stage };
+        ${Object.entries(bySection)
+          .map(([section, n]) => {
+            const meta = sections[section] || { name: section };
             // 阶段下只有一个集合时，卡片直接写集合名，不重复「A · 八月·开学考」那套
             const title = n === 1
-              ? (meta.name || stage)
-              : `${stage} · ${meta.name || ''}`.trim();
-            return `<div class="t2-tile" data-stage="${esc(stage)}"><h4>${esc(title)}</h4><p>${n} 批 · ${esc(meta.note || '')}</p></div>`;
+              ? (meta.name || section)
+              : `${section} · ${meta.name || ''}`.trim();
+            return `<div class="t2-tile" data-section="${esc(section)}"><h4>${esc(title)}</h4><p>${n} 批 · ${esc(meta.note || '')}</p></div>`;
           })
           .join('')}
       </div>
@@ -1165,8 +1165,8 @@ function renderHome(main) {
     freshUl.children[freshLimit].querySelector('[data-a="fav"]').focus();
     more.remove();
   };
-  main.querySelectorAll('[data-stage]').forEach((el) =>
-    el.addEventListener('click', () => go({ p: stagePath(el.dataset.stage) })),
+  main.querySelectorAll('[data-section]').forEach((el) =>
+    el.addEventListener('click', () => go({ p: sectionPath(el.dataset.section) })),
   );
 }
 
@@ -1185,7 +1185,7 @@ function renderFolder(main, path, node, focusFile) {
 
   const crumbs = seg(path);
   const trail = crumbTrail(path);
-  const meta = batchByName(crumbs[0]) || {};
+  const meta = itemByName(crumbs[0]) || {};
   const up = parentPath(path);
   const onlineCount = items.filter(({ file }) => isOnline(file)).length;
 
@@ -1232,8 +1232,8 @@ function renderFolder(main, path, node, focusFile) {
   main.querySelector('[data-act="crumb"]').onclick = (e) => go({ p: e.currentTarget.dataset.to || '' });
 }
 
-function fileRow(file, parent, focus, group) {
-  group = group || state.query.s;
+function fileRow(file, parent, focus, collection) {
+  collection = collection || state.query.s;
   const li = document.createElement('li');
   li.className = `t2-file${isOnline(file) ? ' is-online' : ''}`;
   const k = kindOf(file.n);
@@ -1270,7 +1270,7 @@ function fileRow(file, parent, focus, group) {
   };
   li.querySelector('[data-a="share"]').onclick = (e) => {
     e.stopPropagation();
-    doShare(file, group);
+    doShare(file, collection);
   };
   li.querySelector('[data-a="view"]').onclick = (e) => {
     e.stopPropagation();
@@ -1278,7 +1278,7 @@ function fileRow(file, parent, focus, group) {
   };
   li.querySelector('[data-a="down"]').onclick = (e) => {
     e.stopPropagation();
-    location.href = fileUrl(group, file, { download: true });
+    location.href = fileUrl(collection, file, { download: true });
   };
   bindTap(li, () => openViewer(file, parent));
   if (focus) {
@@ -1317,16 +1317,16 @@ function showVinylFrame(session, expanded) {
   session.frame.inert = !show;
 }
 
-function mountVinylPlayer(file, parent, group) {
+function mountVinylPlayer(file, parent, collection) {
   const track = encodeURIComponent(file.k.split('/').at(-1));
-  const standalone = new URL(`/api/tree2/vinyl/${encodeURIComponent(group)}/${track}`, apiBase() || location.origin);
+  const standalone = new URL(`/api/tree2/vinyl/${encodeURIComponent(collection)}/${track}`, apiBase() || location.origin);
   const frame = document.createElement('iframe');
   frame.className = 't2-vinyl-frame';
   frame.title = '黑胶播放器';
   frame.allow = 'autoplay';
   frame.referrerPolicy = 'origin';
-  frame.src = `${standalone.href}?t2embed=1`;
-  const session = { frame, file, parent, group, activeKey: file.k, origin: standalone.origin, ready: false, playing: false };
+  frame.src = `${standalone.href}?musicEmbed=1`;
+  const session = { frame, file, parent, collection, activeKey: file.k, origin: standalone.origin, ready: false, playing: false };
   session.startup = setTimeout(() => {
     if (audioSession !== session || session.ready) return;
     const loading = $('#v-body [data-vinyl-loading]');
@@ -1337,7 +1337,7 @@ function mountVinylPlayer(file, parent, group) {
   $('#vinyl-host').append(frame);
 }
 
-async function openViewer(file, parent, restore = false, group = state.query.s, resumeAudio = false) {
+async function openViewer(file, parent, restore = false, collection = state.query.s, resumeAudio = false) {
   disposePdf(); // 上一个预览若是 PDF，先把它的内存/监听器释放掉
   disposeWord();
   const box = $('#viewer');
@@ -1351,8 +1351,8 @@ async function openViewer(file, parent, restore = false, group = state.query.s, 
   const sameAudio = audioSession && (resumeAudio || audioSession.activeKey === file.k);
   const online = sameAudio || isOnline(file);
   const hasAudio = online && k === 'audio';
-  const url = fileUrl(group, file);
-  const downloadUrl = fileUrl(group, file, { download: true });
+  const url = fileUrl(collection, file);
+  const downloadUrl = fileUrl(collection, file, { download: true });
   const subEl = $('#v-sub');
   if (subEl) subEl.textContent = `${kindLabel(k)} · ${fmtSize(file.s)} · ${parent || '/'}`;
   bind('#v-down', () => (location.href = downloadUrl));
@@ -1366,7 +1366,7 @@ async function openViewer(file, parent, restore = false, group = state.query.s, 
   if (!restore) {
     writeUrl(false);
     const u = new URL(location.href);
-    u.searchParams.set('s', group);
+    u.searchParams.set('s', collection);
     u.searchParams.set('f', joinPath(parent, file.n));
     history.pushState({ t2viewer: true }, '', u);
   }
@@ -1379,10 +1379,10 @@ async function openViewer(file, parent, restore = false, group = state.query.s, 
   if (hasAudio) {
     body.innerHTML = '<div class="pad" role="status" data-vinyl-loading>正在打开黑胶播放器…</div>';
     if (sameAudio) {
-      Object.assign(audioSession, { file, parent, group });
+      Object.assign(audioSession, { file, parent, collection });
     } else {
       stopAudio();
-      mountVinylPlayer(file, parent, group);
+      mountVinylPlayer(file, parent, collection);
       $('#mini-expand').title = file.n;
     }
     audioSession.animateOnExpand = animateOpen;
@@ -1567,8 +1567,8 @@ function doShare(file) {
 
 function shareFolder(folderPath) {
   const folderId = nodeAt(folderPath)?.folderId;
-  const group = encodeURIComponent(state.query.s);
-  const path = folderId ? `/d/id/${group}/${encodeURIComponent(folderId)}` : `/d/${group}/${encodeURIComponent(folderPath)}`;
+  const collection = encodeURIComponent(state.query.s);
+  const path = folderId ? `/d/id/${collection}/${encodeURIComponent(folderId)}` : `/d/${group}/${encodeURIComponent(folderPath)}`;
   shareDialog({
     name: folderPath,
     url: `${apiBase() || location.origin}${path}`,
@@ -1669,8 +1669,8 @@ function wire() {
   bind('#v-close', closeViewerBack);
   bind('#mini-expand', () => {
     if (!audioSession) return;
-    const { file, parent, group } = audioSession;
-    openViewer(file, parent, false, group, true);
+    const { file, parent, collection } = audioSession;
+    openViewer(file, parent, false, collection, true);
   });
   bind('#mini-close', stopAudio);
   window.addEventListener('message', (e) => {
@@ -1705,10 +1705,10 @@ function wire() {
       enterSiteHome();
       return;
     }
-    if (!state.manifest || String(state.group?.id) !== state.query.s) {
+    if (!state.manifest || String(state.collection?.id) !== state.query.s) {
       const want = state.query.s;
       try {
-        await openGroup(want);
+        await openCollection(want);
       } catch (e) {
         toast(`切换到 ${want} 分组失败：${e.message || e}`, true);
         return;
@@ -1735,12 +1735,12 @@ async function renderAll() {
     if (state.query.q) await ensureSearch(state.query.s, state.query.q);
     else if (state.query.f) {
       const fparts = seg(state.query.f);
-      const fb = batchByName(fparts[0]);
-      if (fb && !fb.tree.c) await ensureBatch(fb.tree);
-    } else if (state.query.p && !isStage(state.query.p)) {
+      const fb = itemByName(fparts[0]);
+      if (fb && !fb.tree.c) await ensureItem(fb.tree);
+    } else if (state.query.p && !isSection(state.query.p)) {
       const parts = seg(state.query.p);
-      const b = batchByName(parts[0]);
-      if (b && !b.tree.c) await ensureBatch(b.tree);
+      const b = itemByName(parts[0]);
+      if (b && !b.tree.c) await ensureItem(b.tree);
     }
   } catch (e) {
     toast(`数据加载失败：${e.message || e}`, true);
@@ -1757,31 +1757,31 @@ async function diagnose() {
   const say = (k, v, bad) => lines.push(`${bad ? '✗' : '✓'} ${k}：${v}`);
   say('页面地址', location.href);
   say('数据服务', apiOriginLabel());
-  let groups = null;
+  let collections = null;
   try {
-    const r = await fetch(`${apiBase()}/api/tree2/groups`, { cache: 'no-cache', credentials: 'omit' });
-    say('GET /groups', `HTTP ${r.status}`, !r.ok);
-    if (r.ok) groups = await r.json();
+    const r = await fetch(`${apiBase()}/api/tree2/collections`, { cache: 'no-cache', credentials: 'omit' });
+    say('GET /collections', `HTTP ${r.status}`, !r.ok);
+    if (r.ok) collections = await r.json();
   } catch (e) {
-    say('GET /groups', `请求失败 ${e.message}`, true);
+    say('GET /collections', `请求失败 ${e.message}`, true);
   }
-  if (groups) say('分组', `${groups.groups?.length || 0} 个：${(groups.groups || []).map((s) => s.id).join(', ')}`);
+  if (collections) say('资料库', `${collections.collections?.length || 0} 个：${(groups.groups || []).map((s) => s.id).join(', ')}`);
   // 检查最新分组的清单，别硬编码具体 id——新分组上线后硬编码就查了个空
-  const latest = groups && groups.groups && groups.groups.length
-    ? String(groups.groups.map((s) => s.id).sort().pop())
+  const latest = collections && collections.collections && collections.collections.length
+    ? String(collections.collections.map((s) => s.id).sort().pop())
     : '2026';
   try {
-    const r = await fetch(`${apiBase()}/api/tree2/groups/${encodeURIComponent(latest)}`, { cache: 'no-cache', credentials: 'omit' });
-    say(`GET /groups/${latest}`, `HTTP ${r.status}`, !r.ok);
+    const r = await fetch(`${apiBase()}/api/tree2/collections/${encodeURIComponent(latest)}`, { cache: 'no-cache', credentials: 'omit' });
+    say(`GET /collections/${latest}`, `HTTP ${r.status}`, !r.ok);
     if (r.ok) {
       const m = await r.json();
-      say('清单', `${m.batches?.length} 批 / ${m.totals?.files} 文件`);
+      say('清单', `${m.items?.length} 批 / ${m.totals?.files} 文件`);
     }
   } catch (e) {
-    say(`GET /groups/${latest}`, `请求失败 ${e.message}`, true);
+    say(`GET /collections/${latest}`, `请求失败 ${e.message}`, true);
   }
   say('state.manifest', state.manifest ? '已加载' : '空', !state.manifest);
-  say('当前分组在线文件', `${state.manifest?.totals?.online ?? 0} 个（轻量索引）`);
+  say('当前资料库在线文件', `${state.manifest?.totals?.online ?? 0} 个（轻量索引）`);
   say('#tree 内容', `${$('#tree')?.innerHTML.length ?? -1} 字符`, !$('#tree')?.innerHTML.length);
   say('#page 内容', `${$('#page')?.innerHTML.length ?? -1} 字符`, !$('#page')?.innerHTML.length);
   const main = $('#page');

@@ -16,7 +16,7 @@ const samePath = (left, right) => left.length === right.length && left.every((va
 const orderEntries = (a, b) => a.t === b.t ? a.n.localeCompare(b.n, 'zh-Hans-CN', { numeric: true }) : a.t === 'd' ? -1 : 1;
 
 function directory(manifest, path) {
-  let folder = (manifest.batches || []).find(batch => batch.name === path[0])?.tree;
+  let folder = (manifest.items || []).find(batch => batch.name === path[0])?.tree;
   for (const name of path.slice(1)) folder = folder && children(folder).find(row => row.t === 'd' && row.n === name);
   if (!folder) throw new ArrangeError(404, '该目录已不存在，请刷新后重试');
   return folder;
@@ -24,7 +24,7 @@ function directory(manifest, path) {
 
 // 移动目标：集合必须已存在；目标集合内缺失的末级子目录自动创建（与上传补目录行为一致）
 function moveTarget(manifest, destination, moved, fold) {
-  let batch = (manifest.batches || []).find(item => item.name === destination[0]);
+  let batch = (manifest.items || []).find(item => item.name === destination[0]);
   if (!batch) throw new ArrangeError(404, '目标集合不存在，请刷新后重试或先创建集合');
   let folder = batch.tree;
   let created = 0;
@@ -78,7 +78,7 @@ export function planArrangement(manifest, input) {
     retained = children(output);
   } else if (action === 'move' && source.length === 1) {
     // 整个并入：source 只有集合名时，把该集合的全部顶层条目搬进目标目录，然后移除原集合
-    sourceBatch = (manifest.batches || []).find(batch => batch.name === source[0]);
+    sourceBatch = (manifest.items || []).find(batch => batch.name === source[0]);
     if (!sourceBatch) throw new ArrangeError(404, '该集合已不存在，请刷新后重试');
     if (!validPath(destination)) throw new ArrangeError(400, '目标目录不合法');
     if (kind !== 'd') throw new ArrangeError(400, '集合只能整体并入其他集合');
@@ -112,7 +112,7 @@ export function planArrangement(manifest, input) {
       summary,
       apply() {
         if (summary.conflictCount) throw new ArrangeError(409, '目标目录有同名条目，未移动任何资料');
-        manifest.batches = (manifest.batches || []).filter(batch => batch !== sourceBatch);
+        manifest.items = (manifest.items || []).filter(batch => batch !== sourceBatch);
         output.c = [...retained, ...incoming].sort(orderEntries);
       },
     };
@@ -130,7 +130,7 @@ export function planArrangement(manifest, input) {
       }
       // 集合内移动沿用原语义（目标目录必须已存在）；跨集合时目标集合必须已存在，
       // 集合内缺失的末级目录自动创建（与上传补目录一致），不存在的集合不会被造出来。
-      sourceBatch = (manifest.batches || []).find(batch => batch.name === source[0]);
+      sourceBatch = (manifest.items || []).find(batch => batch.name === source[0]);
       target = destination[0] === source[0]
         ? { batch: sourceBatch, output: directory(manifest, destination), retained: children(directory(manifest, destination)), conflicts: [], conflictCount: 0, foldersCreated: 0 }
         : moveTarget(manifest, destination, removed, fold);

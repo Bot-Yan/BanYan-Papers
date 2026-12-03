@@ -128,10 +128,10 @@
     panel.querySelectorAll('.audio-item').forEach((row, index) => {
       const item = items[index];
       if (!item) return;
-      let controls = row.querySelector('.t2-nd-queue-actions');
+      let controls = row.querySelector('.music-queue-actions');
       if (!controls) {
         controls = document.createElement('span');
-        controls.className = 't2-nd-queue-actions';
+        controls.className = 'music-queue-actions';
         for (const [action, symbol, label] of [['up', '↑', '上移'], ['down', '↓', '下移'], ['remove', '×', '从播放列表移除']]) {
           const button = document.createElement('button');
           button.type = 'button';

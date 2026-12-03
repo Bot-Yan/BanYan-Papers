@@ -18,10 +18,10 @@ const root = join(here, '..');
 
 /** app.js / preview 的桩：只提供被测代码路径需要的形状，任何网络请求都视为失败。 */
 const STUBS = `
-const listGroups = async () => (globalThis.__groups || []);
-const loadGroupIndex = (id) => globalThis.__loadGroupIndex(String(id));
-const loadBatch = async () => ({ tree: { c: [] } });
-const searchGroup = async (g, q) => globalThis.__searchGroup(g, q);
+const listCollections = async () => (globalThis.__groups || []);
+const loadCollectionIndex = (id) => globalThis.__loadGroupIndex(String(id));
+const loadItem = async () => ({ tree: { c: [] } });
+const searchCollection = async (g, q) => globalThis.__searchGroup(g, q);
 const resolveFavorites = async () => ({ found: [] });
 const fileUrl = () => '';
 const fetchBytes = async () => { throw new Error('测试环境不应读取文件'); };
@@ -172,7 +172,7 @@ async function loadApp({ groups = [], manifestFor, pref = {} }) {
   const file = join(dir, 'app-under-test.mjs');
   await writeFile(
     file,
-    `${WINDOW_STUB}\n${STUBS}\n${body}\n${PATCH}\n${HELPERS}\nexport const __t = { state, openGroup, switchGroup, renderSearchResults, matchNode, go, isSoloStage, batchFileCount, renderTreeToHost, topLevelLabels, topLevelCounts, get fileRows() { return __fileRows; } };\n`,
+    `${WINDOW_STUB}\n${STUBS}\n${body}\n${PATCH}\n${HELPERS}\nexport const __t = { state, openCollection, switchCollection, renderSearchResults, matchNode, go, isSoloSection, itemFileCount, renderTreeToHost, topLevelLabels, topLevelCounts, get fileRows() { return __fileRows; } };\n`,
     'utf8',
   );
   const mod = await import(pathToFileURL(file).href);
@@ -183,25 +183,25 @@ test('并发切分组：清单与当前分组始终一致，不被晚到的旧�
   let release2026;
   const gate = new Promise((r) => (release2026 = r));
   const manifestFor = (id) =>
-    id === '2026' ? gate.then(() => ({ group: '2026', title: '2026', batches: [], stages: {} }))
-                  : Promise.resolve({ group: '2027', title: '2027', batches: [], stages: {} });
+    id === '2026' ? gate.then(() => ({ collection: '2026', title: '2026', items: [], sections: {} }))
+                  : Promise.resolve({ collection: '2027', title: '2027', items: [], sections: {} });
 
   const { t, cleanup } = await loadApp({
     groups: [{ id: '2026', title: '2026' }, { id: '2027', title: '2027' }],
     manifestFor,
   });
   try {
-    // 用户连点两次分组（用 openGroup 模拟两个并发请求），2026 的响应最后才到
-    const first = t.openGroup('2026');
-    const second = t.openGroup('2027');
+    // 用户连点两次分组（用 openCollection 模拟两个并发请求），2026 的响应最后才到
+    const first = t.openCollection('2026');
+    const second = t.openCollection('2027');
     await second;
     release2026();
     await first;
 
     // 核心不变量：顶栏分组与目录清单必须来自同一份数据。
     // 旧实现会在 await 前写 state.query.s，后到的 2026 把 manifest 换掉 → 两者不一致。
-    assert.equal(String(t.state.manifest.group), String(t.state.query.s));
-    assert.equal(t.state.groups.length, 2);
+    assert.equal(String(t.state.manifest.collection), String(t.state.query.s));
+    assert.equal(t.state.collections.length, 2);
   } finally {
     await cleanup();
   }
@@ -212,9 +212,9 @@ test('搜索：集合级拼音（tree.p）在右侧结果里也能命中', async
   // 不是「复现并修复了旧 bug」。左侧对集合用的是 matchNode(b.tree, q, kind) 不带 pathPy，
   // 右侧改成显式带上 tree.p，两边口径在这份用例里一致。
   const manifest = {
-    group: '2026', title: '2026', stages: {},
-    batches: [{
-      name: 'A2福州一检', stage: 'A',
+    collection: '2026', title: '2026', sections: {},
+    items: [{
+      name: 'A2福州一检', section: 'A',
       tree: { n: 'A2福州一检', t: 'd', p: 'fzyj', c: [{ n: '语文答案.pdf', t: 'f', s: 10, k: 'k1', o: 1, p: '' }] },
     }],
   };
@@ -242,17 +242,17 @@ test('搜索：集合级拼音（tree.p）在右侧结果里也能命中', async
 test('Z 阶段和 A/B/C 一样是父组：即使只有 1 个集合也不穿透', async () => {
   // 2026-12-03 线上现象：左树里 A/B/C 显示成「A · 八月 · 开学考」这种父组，
   // 而 Z 直接显示成集合名「Z【英语】湖南华东师大附中…」，层级不一致。
-  // 根因：renderTree() 判断穿透时只看 batches.length === 1，绕过了 isSoloStage() 的 Z 例外。
+  // 根因：renderTree() 判断穿透时只看 batches.length === 1，绕过了 isSoloSection() 的 Z 例外。
   //
-  // 这条测试必须走 renderTree()，不能只调 isSoloStage()——
+  // 这条测试必须走 renderTree()，不能只调 isSoloSection()——
   // 只调辅助函数的话，就算渲染入口退回 batches.length === 1 也测不出来。
   const manifest = {
-    group: '2027', title: '2027',
-    stages: { A: { name: '八月 · 开学考' }, Z: { name: '冲刺卷' } },
-    batches: [
-      { name: 'A1 莆田一检', stage: 'A', files: 22, tree: { n: 'A1 莆田一检', t: 'd', folderId: 'a1' } },
-      { name: 'A2 福州一检', stage: 'A', files: 24, tree: { n: 'A2 福州一检', t: 'd', folderId: 'a2' } },
-      { name: 'Z【英语】湖南华东师大附中', stage: 'Z', files: 0, tree: { n: 'Z【英语】湖南华东师大附中', t: 'd', folderId: 'z1' } },
+    collection: '2027', title: '2027',
+    sections: { A: { name: '八月 · 开学考' }, Z: { name: '冲刺卷' } },
+    items: [
+      { name: 'A1 莆田一检', section: 'A', files: 22, tree: { n: 'A1 莆田一检', t: 'd', folderId: 'a1' } },
+      { name: 'A2 福州一检', section: 'A', files: 24, tree: { n: 'A2 福州一检', t: 'd', folderId: 'a2' } },
+      { name: 'Z【英语】湖南华东师大附中', section: 'Z', files: 0, tree: { n: 'Z【英语】湖南华东师大附中', t: 'd', folderId: 'z1' } },
     ],
   };
   const { t, cleanup } = await loadApp({
@@ -284,15 +284,15 @@ test('左树计数：懒加载未展开时也要显示索引里的文件数', as
   // 关键：测试数据必须模拟真实的懒加载状态 —— 批次有 files 数，但 tree.c 不存在。
   // 如果给 tree 造一堆子节点，countFiles 也能算出数来，变异就测不出来了。
   const manifest = {
-    group: '2027', title: '2027',
-    stages: { A: { name: '八月' }, B: { name: '十月' } },
-    batches: [
+    collection: '2027', title: '2027',
+    sections: { A: { name: '八月' }, B: { name: '十月' } },
+    items: [
       // A 有两个条目：走「阶段行」分支（计数 = 各条目之和），不是单集合穿透分支。
-      // 只给每个阶段放一个条目的话，渲染会走 isSoloStage 那条路，测不到求和逻辑。
-      { name: 'A1 有文件', stage: 'A', files: 22, tree: { n: 'A1 有文件', t: 'd', folderId: 'x1' } },
-      { name: 'A2 有文件', stage: 'A', files: 3, tree: { n: 'A2 有文件', t: 'd', folderId: 'x2' } },
-      { name: 'B1 有文件', stage: 'B', files: 23, tree: { n: 'B1 有文件', t: 'd', folderId: 'x3' } },
-      { name: 'B2 有文件', stage: 'B', files: 7, tree: { n: 'B2 有文件', t: 'd', folderId: 'x4' } },
+      // 只给每个阶段放一个条目的话，渲染会走 isSoloSection 那条路，测不到求和逻辑。
+      { name: 'A1 有文件', section: 'A', files: 22, tree: { n: 'A1 有文件', t: 'd', folderId: 'x1' } },
+      { name: 'A2 有文件', section: 'A', files: 3, tree: { n: 'A2 有文件', t: 'd', folderId: 'x2' } },
+      { name: 'B1 有文件', section: 'B', files: 23, tree: { n: 'B1 有文件', t: 'd', folderId: 'x3' } },
+      { name: 'B2 有文件', section: 'B', files: 7, tree: { n: 'B2 有文件', t: 'd', folderId: 'x4' } },
     ],
   };
   const { t, cleanup } = await loadApp({
@@ -303,7 +303,7 @@ test('左树计数：懒加载未展开时也要显示索引里的文件数', as
     t.state.manifest = manifest;
     t.state.query = { s: '2027', p: '', q: '', k: '', fav: '' };
     // 前提：所有条目都没加载子树，countFiles 只会算出 0
-    assert.ok(manifest.batches.every((b) => b.tree.c === undefined), '测试前提：条目未加载子树');
+    assert.ok(manifest.items.every((b) => b.tree.c === undefined), '测试前提：条目未加载子树');
     const host = t.renderTreeToHost();
     const counts = t.topLevelCounts(host);
     // A = 22+3，B = 23+7

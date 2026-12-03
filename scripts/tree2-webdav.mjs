@@ -57,10 +57,10 @@ const isTransientName = (name) => {
 const devNullSink = () => new Writable({ write(chunk, encoding, callback) { callback(); } });
 
 /** 新建集合节点（与主服务 newBatch 同结构：名字推导 stage/type/date + 空目录树）。 */
-function newBatch({ name, stageOf, typeOf }) {
+function newBatch({ name, sectionOf, typeOf }) {
   return {
     name,
-    stage: stageOf(name),
+    section: sectionOf(name),
     type: typeOf(name),
     date: (/(\d{4}[.\-年]\d{1,2})/.exec(name) || [, ''])[1],
     files: 0, dirs: 0, bytes: 0, subj: [],
@@ -86,7 +86,7 @@ export function createWebdavHandler({
   ingestPush,     // 可选：入库推送队列（主服务注入），WebDAV 上传后也要通知
   readCacheDir,   // 可选：WebDAV 读缓存目录。设了才启用「本地读缓存」（见下）
   readCacheBytes = 512 * 1024 * 1024, // 读缓存容量上限，默认 512MB；超出按 LRU 淘汰
-  stageOf = (name) => (/^[ABCDEFGHZ]/i.test(name) ? name.slice(0, 1).toUpperCase() : '省外'),
+  sectionOf = (name) => (/^[ABCDEFGHZ]/i.test(name) ? name.slice(0, 1).toUpperCase() : '省外'),
   typeOf = () => '考试',
   groupLabel = (y) => String(y),
   log = () => {},
@@ -129,14 +129,14 @@ export function createWebdavHandler({
     // 写盘前补齐所有目录的 folderId：推送、口令、稳定分享链接都靠它定位目录。
     // 用共享的 assignFolderIds（主服务/离线重扫同一份实现），不要在这里另写一份。
     assignFolderIds(m);
-    for (const b of m.batches || []) {
+    for (const b of m.items || []) {
       b.files = countFiles(b.tree);
       b.dirs = countDirs(b.tree);
       b.bytes = sumBytes(b.tree);
     }
     m.totals = m.totals || {};
-    m.totals.files = (m.batches || []).reduce((n, b) => n + b.files, 0);
-    m.totals.bytes = (m.batches || []).reduce((n, b) => n + b.bytes, 0);
+    m.totals.files = (m.items || []).reduce((n, b) => n + b.files, 0);
+    m.totals.bytes = (m.items || []).reduce((n, b) => n + b.bytes, 0);
     m.totals.uniqueFiles = null;
     const tmp = `${manifestFile(group)}.${process.pid}.dav.tmp`;
     await fsp.writeFile(tmp, JSON.stringify(m, null, 2));
@@ -160,7 +160,7 @@ export function createWebdavHandler({
 
   async function listGroups() {
     const files = await fsp.readdir(dataDir).catch(() => []);
-    return files.filter((f) => f.endsWith('.json') && f !== 'groups.json').map((f) => f.replace(/\.json$/, '')).sort().reverse();
+    return files.filter((f) => f.endsWith('.json') && f !== 'collections.json').map((f) => f.replace(/\.json$/, '')).sort().reverse();
   }
 
   async function resolve(segs) {
@@ -168,15 +168,15 @@ export function createWebdavHandler({
     const group = safeGroup(segs[0]);
     if (segs.length === 1) return { kind: 'group', group };
     const m = await loadManifest(group);
-    const batch = (m.batches || []).find((b) => b.name === segs[1]);
-    if (!batch) return { kind: 'missing', group };
-    let node = batch.tree;
+    const item = (m.items || []).find((b) => b.name === segs[1]);
+    if (!item) return { kind: 'missing', group };
+    let node = item.tree;
     for (const s of segs.slice(2)) {
       if (!node || node.t !== 'd') return { kind: 'missing', group };
       node = (node.c || []).find((c) => c.n === s);
       if (!node) return { kind: 'missing', group };
     }
-    return { kind: node.t === 'f' ? 'file' : 'dir', group, batch, node };
+    return { kind: node.t === 'f' ? 'file' : 'dir', group, item, node };
   }
 
   const keyPath = (key) => path.join(objectsDir, ...String(key).split('/'));
@@ -326,7 +326,7 @@ export function createWebdavHandler({
       // 会把这行「自己」当成一个子目录显示出来（RaiDrive 实测）。
       const selfHref = segs.length ? `/webdav/${segs.map(encodeURIComponent).join('/')}` : `/webdav/${target.group}`;
       pushNode(selfHref, groupLabel(target.group), { t: 'd' });
-      if (depth !== '0') for (const b of m.batches || []) pushNode(`${selfHref}/${encodeURIComponent(b.name)}`, b.name, b.tree);
+      if (depth !== '0') for (const b of m.items || []) pushNode(`${selfHref}/${encodeURIComponent(b.name)}`, b.name, b.tree);
     } else {
       const { node } = target;
       const selfHref = `/webdav/${segs.map(encodeURIComponent).join('/')}`;
@@ -541,9 +541,9 @@ export function createWebdavHandler({
 
     async function commitPut() {
       const m = await loadManifest(group);
-      const batch = (m.batches || []).find((b) => b.name === segs[1]);
-      if (!batch) throw Object.assign(new Error('集合不存在（先建集合再上传）'), { status: 409 });
-      let node = batch.tree;
+      const item = (m.items || []).find((b) => b.name === segs[1]);
+      if (!item) throw Object.assign(new Error('集合不存在（先建集合再上传）'), { status: 409 });
+      let node = item.tree;
       for (const s of segs.slice(2, -1)) {
         let next = (node.c || []).find((c) => c.t === 'd' && c.n === s);
         if (!next) { next = { n: s, t: 'd', c: [] }; (node.c = node.c || []).push(next); }
@@ -570,7 +570,7 @@ export function createWebdavHandler({
       // 空文件既不该推送，也不能占用去重窗口——否则紧随其后的真实内容会被
       // 误判成「重复 PUT」而永远不通知群里。
       const emptyUpload = size === 0;
-      const pushSignature = `${batch.name}/${segs.slice(1).join('/')}|${key}`;
+      const pushSignature = `${item.name}/${segs.slice(1).join('/')}|${key}`;
       const now = Date.now();
       const duplicate = !emptyUpload && now - (recentPushes.get(pushSignature) || 0) <= PUSH_DEDUPE_MS;
       if (!emptyUpload && !duplicate) recentPushes.set(pushSignature, now);
@@ -585,8 +585,8 @@ export function createWebdavHandler({
         }
         await ingestPush.enqueue({
           group,
-          batchId: batch.tree.folderId,
-          batch: batch.name,
+          batchId: item.tree.folderId,
+          item: item.name,
           name: fileName,
           // 按实际身份标记来源：以前写死 'admin'，导致顾客/访客上传也显示「管理员上传」。
           // enqueue 内部会把 'admin' 映射成 staff、其余映射成 guest。
@@ -606,18 +606,18 @@ export function createWebdavHandler({
     if (segs.length === 2) {
       const name = segs[1];
       if (badSeg(name)) { res.writeHead(400); return res.end('集合名不合法'); }
-      if ((m.batches || []).some((b) => b.name === name)) { res.writeHead(405); return res.end('同名集合已存在'); }
-      m.batches = [...(m.batches || []), newBatch({ name, stageOf, typeOf })];
-      m.batches.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }));
+      if ((m.items || []).some((b) => b.name === name)) { res.writeHead(405); return res.end('同名集合已存在'); }
+      m.items = [...(m.items || []), newBatch({ name, sectionOf, typeOf })];
+      m.items.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }));
       await saveManifest(group, m);
-      await appendUplog({ type: 'batch', group: group, name, at: new Date().toISOString() });
+      await appendUplog({ type: 'item', group: group, name, at: new Date().toISOString() });
       log(`[webdav] MKCOL 集合 ${segs.join('/')}`);
       res.writeHead(201);
       return res.end();
     }
-    const batch = (m.batches || []).find((b) => b.name === segs[1]);
-    if (!batch) { res.writeHead(409); return res.end('集合不存在'); }
-    let node = batch.tree;
+    const item = (m.items || []).find((b) => b.name === segs[1]);
+    if (!item) { res.writeHead(409); return res.end('集合不存在'); }
+    let node = item.tree;
     for (const s of segs.slice(2, -1)) {
       const next = (node.c || []).find((c) => c.t === 'd' && c.n === s);
       if (!next) { res.writeHead(409); return res.end('上级目录不存在'); }
@@ -637,21 +637,21 @@ export function createWebdavHandler({
     if (segs.length < 2) { res.writeHead(403); return res.end('不能删除分组'); }
     const group = safeGroup(segs[0]);
     const m = await loadManifest(group);
-    const batch = (m.batches || []).find((b) => b.name === segs[1]);
-    if (!batch) { res.writeHead(404); return res.end(); }
+    const item = (m.items || []).find((b) => b.name === segs[1]);
+    if (!item) { res.writeHead(404); return res.end(); }
     // 直接删集合目录（资源管理器里删除集合文件夹）
     if (segs.length === 2) {
       const candidates = new Set();
-      collectKeys(batch.tree, candidates);
-      m.batches = (m.batches || []).filter((b) => b !== batch);
+      collectKeys(item.tree, candidates);
+      m.items = (m.items || []).filter((b) => b !== item);
       await saveManifest(group, m);
-      await appendUplog({ type: 'remove', group: group, kind: 'batch', path: segs.join('/'), name: batch.name, at: new Date().toISOString() });
-      const deleted = await recycle(candidates, batch.name);
+      await appendUplog({ type: 'remove', group: group, kind: 'item', path: segs.join('/'), name: item.name, at: new Date().toISOString() });
+      const deleted = await recycle(candidates, item.name);
       log(`[webdav] DELETE 集合 ${segs.join('/')}${deleted.length ? `（回收 ${deleted.length} 个对象）` : ''}`);
       res.writeHead(204);
       return res.end();
     }
-    let parent = batch.tree;
+    let parent = item.tree;
     for (const s of segs.slice(2, -1)) {
       parent = (parent.c || []).find((c) => c.t === 'd' && c.n === s);
       if (!parent) { res.writeHead(404); return res.end(); }
@@ -706,21 +706,21 @@ export function createWebdavHandler({
 
     // 集合级 MOVE：/webdav/<分组>/<集合> → /webdav/<分组>/<新名> 即重命名整个集合
     if (segs.length === 2) {
-      const batch = (m.batches || []).find((b) => b.name === segs[1]);
-      if (!batch) { res.writeHead(404); return res.end('集合不存在'); }
+      const item = (m.items || []).find((b) => b.name === segs[1]);
+      if (!item) { res.writeHead(404); return res.end('集合不存在'); }
       if (toSegs.length !== 2) { res.writeHead(409); return res.end('集合只能在本分组内改名'); }
       const newName = toSegs[1];
       if (badSeg(newName)) { res.writeHead(400); return res.end('集合名不合法'); }
-      if ((m.batches || []).some((b) => b.name === newName && b !== batch)) { res.writeHead(405); return res.end('已有同名集合'); }
-      const oldName = batch.name;
-      batch.name = newName;
-      if (batch.tree && batch.tree.n === oldName) batch.tree.n = newName;
+      if ((m.items || []).some((b) => b.name === newName && b !== item)) { res.writeHead(405); return res.end('已有同名集合'); }
+      const oldName = item.name;
+      item.name = newName;
+      if (item.tree && item.tree.n === oldName) item.tree.n = newName;
       // 阶段/类型/日期都由名字推导，改名后必须重算，否则站点按 stage 分组会挂在旧阶段下
-      batch.stage = stageOf(newName);
-      batch.type = typeOf(newName);
-      batch.date = (/(\d{4}[.\-年]\d{1,2})/.exec(newName) || [, ''])[1];
+      item.section = sectionOf(newName);
+      item.type = typeOf(newName);
+      item.date = (/(\d{4}[.\-年]\d{1,2})/.exec(newName) || [, ''])[1];
       await saveManifest(group, m);
-      await appendUplog({ type: 'rename', group: group, kind: 'batch', path: oldName, name: '', newName, at: new Date().toISOString() });
+      await appendUplog({ type: 'rename', group: group, kind: 'item', path: oldName, name: '', newName, at: new Date().toISOString() });
       log(`[webdav] MOVE 集合 ${oldName} → ${newName}`);
       res.writeHead(201);
       return res.end();
@@ -728,7 +728,7 @@ export function createWebdavHandler({
 
     if (toSegs.length < 3) { res.writeHead(409); return res.end('目标必须在集合内'); }
     const locate = (s) => {
-      const b = (m.batches || []).find((x) => x.name === s[1]);
+      const b = (m.items || []).find((x) => x.name === s[1]);
       if (!b) return null;
       let parent = b.tree;
       for (const seg of s.slice(2, -1)) {
@@ -746,7 +746,7 @@ export function createWebdavHandler({
     if (src.node.t === 'd' && toSegs.length >= segs.length && toSegs.slice(0, segs.length).every((seg, i) => seg === segs[i])) {
       res.writeHead(409); return res.end('文件夹不能移入自身或其子目录');
     }
-    const dstBatch = (m.batches || []).find((x) => x.name === toSegs[1]);
+    const dstBatch = (m.items || []).find((x) => x.name === toSegs[1]);
     if (!dstBatch) { res.writeHead(409); return res.end('目标集合不存在'); }
     let dstParent = dstBatch.tree;
     for (const seg of toSegs.slice(2, -1)) {

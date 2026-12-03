@@ -8,7 +8,7 @@ export function newFolder(name) {
 }
 
 function* folders(manifest) {
-  for (const batch of manifest.batches || []) {
+  for (const batch of manifest.items || []) {
     if (!batch.tree) continue;
     const stack = [{ node: batch.tree, batch, segs: [batch.name], ancestors: [] }];
     while (stack.length) {

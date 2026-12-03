@@ -22,7 +22,7 @@ self.addEventListener('fetch', (e) => {
   // 管理 API（含 /stats 统计——缓存它会让 admin.html 显示昨天的数据）、
   // 管理页 admin.html（历史名 up.html 也拦）、sw 自身：一律网络直连。
   // 部署后这些页面绝不能"卡回去"。
-  const publicCatalogue = !url.search && /^\/api\/tree2\/(?:groups(?:\/[^/]+(?:\/(?:index|batches\/[^/]+))?)|storage\/[^/]+)$/.test(url.pathname);
+  const publicCatalogue = !url.search && /^\/api\/tree2\/(?:collections(?:\/[^/]+(?:\/(?:index|batches\/[^/]+))?)|storage\/[^/]+)$/.test(url.pathname);
   if (req.headers.has('Authorization') || req.headers.has('X-Tree2-Token') ||
       (url.pathname.startsWith('/api/') && !publicCatalogue) ||
       url.pathname.startsWith('/d/') || url.pathname.startsWith('/s/') || url.pathname.startsWith('/music/share/') ||
