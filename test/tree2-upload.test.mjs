@@ -18,6 +18,8 @@ const adminToken = 'local-test-admin-token';
 const customerToken = 'customer-secret-token-for-test-1234567890';
 const visitorToken = 'visitor-secret-token-for-test-12345678901';
 const item = name => ({ name, tree: { n: name, t: 'd', c: [] } });
+// 「最近新增」用当天日期，别写死：服务端只收 8 天内的 w，写死的日期会让测试过期。
+const today = (offsetDays = 0) => new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
 const fixture = input => {
   const bytes = Buffer.from(input);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -563,7 +565,9 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     const key = `cc/${hash}.pdf`;
     await writeFile(join(data, collection + '.json'), JSON.stringify({ items: [
       { name: '懒加载集合', section: 'L', type: '考试', tree: { n: '懒加载集合', t: 'd', folderId: '88888888-4444-4444-4444-444444444444', c: [
-        { t: 'd', n: '卷子', c: [{ t: 'f', n: '在线卷.pdf', s: 8, h: hash, k: key, e: '.pdf', w: '2026-11-26' }] },
+        // w 必须是「最近 8 天内」：index 的 recent 只收 freshCutoff 之后的文件。
+        // 原来写死 2026-11-26，测试跟着系统日期走，过了 12-04 就必挂。
+        { t: 'd', n: '卷子', c: [{ t: 'f', n: '在线卷.pdf', s: 8, h: hash, k: key, e: '.pdf', w: today() }] },
       ] } },
     ] }));
     await mkdir(join(store, 'objects', 'cc'), { recursive: true });
@@ -779,6 +783,46 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     const response = await fetch(origin + '/api/tree2/site', { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).icp, '闽ICP备00000000号-1');
+  });
+
+  await t.test('POST /section creates a section definition in the manifest', async () => {
+    const collection = '2039';
+    // 直接写一份最小清单：section 接口只认已存在的清单（与 POST /items 一样，不负责建库）
+    await writeFile(join(data, collection + '.json'), JSON.stringify({
+      schema: 'tree2/2', collection, title: '板块测试',
+      sections: {}, items: [],
+    }));
+    // 建板块定义
+    const created = await api('section', { method: 'POST', body: { collection, key: 'I', name: '十二月 · 期末', note: '期末季' } });
+    assert.equal(created.status, 200);
+    assert.equal(created.body.ok, true);
+    assert.equal(created.body.created, true);
+    assert.equal(created.body.key, 'I');
+    // 清单里应出现 sections.I
+    const manifest = await readManifest(collection);
+    assert.equal(manifest.sections.I.name, '十二月 · 期末');
+    assert.equal(manifest.sections.I.note, '期末季');
+    // 幂等：重复建同一 key 返回 created:false，不报错
+    const again = await api('section', { method: 'POST', body: { collection, key: 'I', name: '改名字' } });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.created, false);
+    // 已存在的 key 不覆盖原定义
+    const manifest2 = await readManifest(collection);
+    assert.equal(manifest2.sections.I.name, '十二月 · 期末', '已存在的板块不应被覆盖');
+    // 新建另一个 key 追加
+    const second = await api('section', { method: 'POST', body: { collection, key: 'J', name: '一月 · 期末' } });
+    assert.equal(second.body.created, true);
+    assert.equal((await readManifest(collection)).sections.J.name, '一月 · 期末');
+    // 校验失败：空 key / 过长 key / 空 name
+    const bad1 = await api('section', { method: 'POST', body: { collection, key: '', name: 'x' } });
+    assert.equal(bad1.status, 400);
+    const bad2 = await api('section', { method: 'POST', body: { collection, key: 'a'.repeat(17), name: 'x' } });
+    assert.equal(bad2.status, 400);
+    const bad3 = await api('section', { method: 'POST', body: { collection, key: 'K', name: '' } });
+    assert.equal(bad3.status, 400);
+    // 清单不存在：404
+    const missing = await api('section', { method: 'POST', body: { collection: '2050', key: 'A', name: 'x' } });
+    assert.equal(missing.status, 404);
   });
 
   await t.test('whole item can be merged into another item', async () => {

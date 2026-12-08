@@ -2087,8 +2087,8 @@ route('POST', /^\/api\/tree2\/arrange$/, async (req, res) => {
   return revision === undefined ? run() : writeLibrary(run);
 });
 
-// ---------------- 预建空集合（admin：先建集合再发顾客口令） ----------------
-route('POST', /^\/api\/tree2\/batch$/, async (req, res) => {
+// ---------------- 预建空条目（admin：先建条目再发顾客口令） ----------------
+route('POST', /^\/api\/tree2\/items$/, async (req, res) => {
   requireWrite(req);
   const body = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
   const collection = safeCollection(body.collection);
@@ -2109,6 +2109,40 @@ route('POST', /^\/api\/tree2\/batch$/, async (req, res) => {
     await writeJsonAtomic(file, manifest);
     manifestCache.delete(collection);
     json(res, 200, { ok: true, created: true, section: sectionOf(name) });
+  });
+});
+
+// ---------------- 创建板块定义（admin） ----------------
+// POST /api/tree2/section { collection, key, name, note }
+// 在清单的 sections 里登记一个板块（如「I · 十二月」）。只建定义，不建条目：
+// section 本身是虚拟分组，条目靠名字首字母自动归入（sectionOf）。
+// 幂等：key 已存在时返回 created:false，不报错——与 POST /items 的语义一致。
+route('POST', /^\/api\/tree2\/section$/, async (req, res) => {
+  requireWrite(req);
+  const body = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
+  const collection = safeCollection(body.collection);
+  const key = String(body.key || '').trim();
+  const name = String(body.name || '').trim();
+  const note = String(body.note || '').trim();
+  if (!key) throw new HttpError(400, '板块 key 不能为空');
+  // key 是虚拟路径（section:A）与前端路由的一部分，只允许字母数字和 CJK
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,15}$/u.test(key)) throw new HttpError(400, '板块 key 不合法（字母/数字/中文，≤16 字符）');
+  if (key === 'undefined' || key === 'null') throw new HttpError(400, '板块 key 不合法');
+  if (name.length > 60) throw new HttpError(400, '板块名太长（≤60 字）');
+  if (note.length > 120) throw new HttpError(400, '板块说明太长（≤120 字）');
+  if (!name) throw new HttpError(400, '板块 name 不能为空');
+  return writeLibrary(async () => {
+    const file = path.join(cfg.data, collection + '.json');
+    const raw = await fsp.readFile(file, 'utf8').catch(() => null);
+    if (!raw) throw new HttpError(404, '该资料库的清单还没生成');
+    const manifest = JSON.parse(raw);
+    manifest.sections = manifest.sections || {};
+    if (manifest.sections[key]) return json(res, 200, { ok: true, created: false, key });
+    manifest.sections[key] = { name, ...(note ? { note } : {}) };
+    // sections 不是统计字段，无需 recalcManifestStats；但清单变了要失效缓存
+    await writeJsonAtomic(file, manifest);
+    manifestCache.delete(collection);
+    json(res, 200, { ok: true, created: true, key });
   });
 });
 
