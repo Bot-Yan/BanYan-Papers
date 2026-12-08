@@ -53,6 +53,7 @@ import {
   resolveUpdateEndpoint,
 } from './tree2-ingest-push.mjs';
 import { assignFolderIds, folderIndex, historicalFolderId, isFolderId, newFolder, rememberFolderChanges, removedFolder } from './tree2-folders.mjs';
+import { UPLOG_MAX, makeEvent } from './tree2-uplog.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -344,7 +345,7 @@ async function manifestKeys(collection) {
       else if (c.k) keys.add(c.k);
     }
   };
-  for (const batch of (manifest && manifest.items) || []) walk(item.tree);
+  for (const batch of (manifest && manifest.items) || []) walk(batch.tree);
   manifestCache.set(collection, { keys, at: Date.now() });
   return keys;
 }
@@ -1898,18 +1899,17 @@ route('POST', /^\/api\/tree2\/remove$/, async (req, res) => {
     manifestCache.delete(collection);
     // —— 垃圾回收：被移除的存储键若已无引用，连对象本体一起删 ——
     const deletedObjects = removedKeys.length ? await collectGarbage(removedKeys) : [];
-    // 删除事件也要写进 uplog，和改名对称：清单是从本地目录全量重扫派生的，
-    // 只改服务器清单不动本地文件的话，下一次发布会把删掉的东西原样加回来。
-    // tree2-publish 开头读到这条就把本地对应文件移进下架回收区，重扫自然没有它。
-    await appendUplog({
-      type: 'remove',
-      collection: collection,
-      kind: name ? 'file' : segs.length > 1 ? 'dir' : 'batch',
+    // 删除事件也要写进 uplog：本机镜像靠它把对应文件挪进下架回收区。
+    // 不再笼统地记一个 remove + kind，直接按「删的是什么东西」分型（契约见 tree2-uplog.mjs），
+    // 消费端不用再按 path 里有几段去猜。
+    const removedKind = name ? 'file' : segs.length > 1 ? 'dir' : 'item';
+    await appendUplog(`${removedKind}-remove`, collection, {
+      kind: removedKind,
       path: name ? `${segs.join('/')}/${name}` : segs.join('/'),
+      name: name || segs[segs.length - 1] || '',
       files: removedFiles,
       deletedObjects,
       actor: actorOf(req),
-      at: new Date().toISOString(),
     });
     json(res, 200, { ok: true, removedFiles, removedName, deletedObjects });
   });
@@ -2001,9 +2001,15 @@ route('POST', /^\/api\/tree2\/rename$/, async (req, res) => {
 
     await writeJsonAtomic(file, manifest);
     manifestCache.delete(collection);
-    // 改名事件写进 uplog：tree2-publish 开头会把它应用到本地文件夹，
-    // 否则下次发布会用本地旧名把云端新名覆盖回去
-    await appendUplog({ type: 'rename', collection: collection, kind: renamed, path: folder, name: name || '', newName, actor: actorOf(req), at: new Date().toISOString() });
+    // 改名事件写进 uplog：本机镜像靠它把磁盘上的旧名改成新名，
+    // 否则下一次落盘会用本地旧名把云端新名覆盖回去
+    await appendUplog('item-move', collection, {
+      kind: renamed,
+      path: folder,
+      name: name || '',
+      newName,
+      actor: actorOf(req),
+    });
     json(res, 200, { ok: true, kind: renamed, newName });
   });
 });
@@ -2081,7 +2087,7 @@ route('POST', /^\/api\/tree2\/arrange$/, async (req, res) => {
     recalcManifestStats(manifest);
     await writeJsonAtomic(path.join(cfg.data, `${collection}.json`), manifest);
     manifestCache.delete(collection);
-    await appendUplog({ type: 'arrange', collection: collection, ...operation, actor: actorOf(req), at: new Date().toISOString() });
+    await appendUplog('arrange', collection, { ...operation, actor: actorOf(req) });
     json(res, 200, { ok: true, ...plan.summary });
   };
   return revision === undefined ? run() : writeLibrary(run);
@@ -2146,50 +2152,6 @@ route('POST', /^\/api\/tree2\/section$/, async (req, res) => {
   });
 });
 
-// ---------------- 顾客口令管理（admin） ----------------
-
-
-
-// 顾客口令校验（公开，只返回非敏感信息；token 是 128-bit 随机值，无法枚举）
-
-// ---------------------------------------------------------------- 接口：上传
-
-
-function uploadDirectory(collection, key, auth, uploadId) {
-  if (uploadId != null && (typeof uploadId !== 'string' || !/^[0-9a-f]{32}$/.test(uploadId))) {
-    throw new HttpError(400, '上传会话不合法');
-  }
-  const scope = createHash('sha256').update(JSON.stringify([collection, key, auth.kind, auth.rec?.id, uploadId ?? null])).digest('hex');
-  return path.join(TMP, scope);
-}
-
-async function mergeParts(dir, parts, tempFile, expect) {
-  let size = 0;
-  const hash = createHash('sha256');
-  await pipeline(async function* () {
-    for (let i = 0; i < parts; i++) {
-      const piece = path.join(dir, `${i}.part`);
-      const stat = await fsp.stat(piece).catch(error => {
-        if (error.code === 'ENOENT') throw new HttpError(409, `缺第 ${i} 片，请重传`);
-        throw error;
-      });
-      if (!stat.isFile()) throw new HttpError(409, `缺第 ${i} 片，请重传`);
-      for await (const chunk of fs.createReadStream(piece)) {
-        size += chunk.length;
-        hash.update(chunk);
-        yield chunk;
-      }
-    }
-  }, fs.createWriteStream(tempFile, { flags: 'wx' }));
-  if (hash.digest('hex') !== expect) throw new HttpError(422, '内容校验失败：合并后的 sha256 与上传前不一致');
-  return size;
-}
-
-
-function treeHasKey(node, key) {
-  return (node.c || []).some(child => child.t === 'd' ? treeHasKey(child, key) : child.k === key);
-}
-
 async function readBody(req, limit) {
   const chunks = [];
   let n = 0;
@@ -2227,17 +2189,70 @@ function newItem(name) {
   };
 }
 
+// ---------------- 分片上传（admin） ----------------
+// `a580c0e` 移除网页上传时把这一整块（attachToManifest / uploadDirectory / mergeParts
+// + part/commit 两条路由）都删了，只留一句「上传只走 WebDAV」的注释。
+// 但 eea-bot 的私聊 /状态 上传一直调这三条路由 → 机器人入库全线 404。
+// 2026-12-08 按现存命名重建，并按 uplog 新契约（appendUplog(type, collection, fields)）写入。
+//
+//   GET  /api/tree2/files/:collection?h=<sha256>&ext=.pdf      秒传探测 → {exists, key}
+//   PUT  /api/tree2/files/:collection/part?k=&i=&n=&uploadId=  收第 i 片（≤8MB，可乱序可重传）
+//   POST /api/tree2/files/:collection/commit                  合并 + 校验 sha256 + 落对象库 + 写清单
+const MAX_PART = 8 * 1024 * 1024;
+
+/** 上传会话的临时目录：按 collection+key+口令+uploadId 做哈希隔离，互不干扰。 */
+function uploadDirectory(collection, key, auth, uploadId) {
+  if (uploadId != null && (typeof uploadId !== 'string' || !/^[0-9a-f]{32}$/.test(uploadId))) {
+    throw new HttpError(400, '上传会话不合法');
+  }
+  const scope = createHash('sha256')
+    .update(JSON.stringify([collection, key, auth.kind, auth.rec?.id, uploadId ?? null]))
+    .digest('hex');
+  return path.join(TMP, scope);
+}
+
+/** 顺序合并分片到 tempFile，边写边算 sha256；缺片抛 409，校验不过抛 422。 */
+async function mergeParts(dir, parts, tempFile, expect) {
+  let size = 0;
+  const hash = createHash('sha256');
+  await pipeline(async function* () {
+    for (let i = 0; i < parts; i++) {
+      const piece = path.join(dir, `${i}.part`);
+      const stat = await fsp.stat(piece).catch(error => {
+        if (error.code === 'ENOENT') throw new HttpError(409, `缺第 ${i} 片，请重传`);
+        throw error;
+      });
+      if (!stat.isFile()) throw new HttpError(409, `缺第 ${i} 片，请重传`);
+      for await (const chunk of fs.createReadStream(piece)) {
+        size += chunk.length;
+        hash.update(chunk);
+        yield chunk;
+      }
+    }
+  }, fs.createWriteStream(tempFile, { flags: 'wx' }));
+  if (hash.digest('hex') !== expect) throw new HttpError(422, '内容校验失败：合并后的 sha256 与上传前不一致');
+  return size;
+}
+
+/**
+ * 把一个已落库的对象挂到清单里的指定位置。
+ * folder = [条目名, 子目录…]；条目/子目录不存在就现场建。同名文件视为覆盖（changed 才发推送）。
+ */
 async function attachToManifest(collection, manifest, key, body, actor, uploadKind) {
   const file = path.join(cfg.data, `${collection}.json`);
   const { folder: segs, name, size } = body;
   const ext = (/\.([a-z0-9]{1,8})$/i.exec(name) || [, ''])[1].toLowerCase();
   manifest.items ||= [];
-  let batch = manifest.items.find(b => b.name === segs[0]);
+
+  // 第一段是条目名（items 里的一项），找不到就新建
+  let item = manifest.items.find(b => b.name === segs[0]);
   if (!item) {
-    batch = newItem(segs[0]);
-    manifest.items.push(batch);
+    item = newItem(segs[0]);
+    manifest.items.push(item);
     manifest.items.sort(sortNames);
   }
+
+  // 其余段是子目录链，逐层找到/新建目录节点
   let parent = item.tree;
   for (const segment of segs.slice(1)) {
     let sub = (parent.c || []).find(c => c.t === 'd' && c.n === segment);
@@ -2248,6 +2263,7 @@ async function attachToManifest(collection, manifest, key, body, actor, uploadKi
     }
     parent = sub;
   }
+
   parent.c ||= [];
   const existing = (parent.c || []).find((c) => c.t === 'f' && c.n === name);
   const changed = existing?.k !== key;
@@ -2258,11 +2274,11 @@ async function attachToManifest(collection, manifest, key, body, actor, uploadKi
     parent.c.push({ n: name, t: 'f', ...attributes, w: new Date().toISOString().slice(0, 10) });
     parent.c.sort(sortChildren);
   }
-  if (batch) item.subj = [...new Set([...(item.subj || []), ...T2_SUBJECTS.filter((s) => name.includes(s))])];
+  item.subj = [...new Set([...(item.subj || []), ...T2_SUBJECTS.filter((s) => name.includes(s))])];
 
   // 更新统计，页面刷新后数字对得上
   recalcManifestStats(manifest);
-  manifest.totals.uniqueFiles = null;
+  if (manifest.totals) manifest.totals.uniqueFiles = null;
 
   // 入库成功：排队一条推送事件（具体怎么发在 tree2-ingest-push.mjs 里）
   const notification = changed
@@ -2277,7 +2293,7 @@ async function attachToManifest(collection, manifest, key, body, actor, uploadKi
       })
     : undefined;
   try {
-    await writeJsonAtomic(file, m);
+    await writeJsonAtomic(file, manifest);
   } catch (error) {
     ingestPush.cancel(notification);
     throw error;
@@ -2285,9 +2301,85 @@ async function attachToManifest(collection, manifest, key, body, actor, uploadKi
   manifestCache.delete(collection);
 
   // 记录「本机上传」来源（区别于 pan-sync 从本地盘发布的那批），
-  // 本地的 tree2-publish 每次发布会把这些采纳回本地清单，避免被重建覆盖
-  await appendUplog({ collection: collection, key, name, folder: segs.join('/'), sha256: body.sha256, actor, at: new Date().toISOString() });
+  // 本地的 tree2-publish 每次发布会把这些采纳回本地清单，避免被重建覆盖。
+  // 走 uplog 契约 v2：type='upload'，字段里只带 collection（不再写 group/season）
+  await appendUplog('upload', collection, { key, name, folder: segs.join('/'), sha256: body.sha256, actor });
 }
+
+route('PUT', /^\/api\/tree2\/files\/([^/]+)\/part$/, async (req, res, [, collection], url) => {
+  requireWrite(req);
+  collection = safeCollection(collection);
+  const key = safeKey(url.searchParams.get('k'));
+  const index = Number(url.searchParams.get('i'));
+  const total = Number(url.searchParams.get('n'));
+  const uploadId = url.searchParams.get('uploadId') || null;
+  if (!Number.isInteger(index) || index < 0 || index >= MAX_PARTS) throw new HttpError(400, '分片序号不合法');
+  if (!Number.isInteger(total) || total < 1 || total > MAX_PARTS) throw new HttpError(400, '分片总数不合法');
+
+  const dir = uploadDirectory(collection, key, { kind: 'admin' }, uploadId);
+  await fsp.mkdir(dir, { recursive: true });
+
+  // 收字节：边收边计数，超过单片上限立刻拒
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_PART) throw new HttpError(413, `单片不能超过 ${MAX_PART / 1024 / 1024} MB`);
+    chunks.push(chunk);
+  }
+  await fsp.writeFile(path.join(dir, `${index}.part`), Buffer.concat(chunks));
+  return json(res, 200, { ok: true, index, received: size });
+});
+
+route('POST', /^\/api\/tree2\/files\/([^/]+)\/commit$/, async (req, res, [, collection]) => {
+  requireWrite(req);
+  collection = safeCollection(collection);
+  const body = JSON.parse((await readBody(req, 1024 * 1024)) || '{}');
+  const key = safeKey(body.key);
+  const name = String(body.name || '').replace(/[\r\n"]/g, '').trim();
+  const folder = Array.isArray(body.folder) ? body.folder.map((s) => String(s).trim()).filter(Boolean) : [];
+  const sha256 = String(body.sha256 || '').toLowerCase();
+  const size = Number(body.size || 0);
+  const parts = Number(body.parts || 1);
+  const uploadId = body.uploadId || null;
+  if (!name) throw new HttpError(400, '文件名不能为空');
+  if (!folder.length) throw new HttpError(400, 'folder 至少要有一个条目名');
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new HttpError(400, 'sha256 不合法');
+  if (key.split('/')[1].split('.')[0] !== sha256) throw new HttpError(400, 'key 与 sha256 不一致');
+
+  const target = objPath(key);
+  const already = await fsp.stat(target).then((s) => s.isFile()).catch(() => false);
+  let reused = false;
+
+  if (already) {
+    // 秒传：对象已在库，不必再传字节
+    reused = true;
+  } else {
+    const dir = uploadDirectory(collection, key, { kind: 'admin' }, uploadId);
+    const tempFile = target + '.' + process.pid + '.tmp';
+    try {
+      await fsp.mkdir(path.dirname(target), { recursive: true });
+      const got = await mergeParts(dir, parts, tempFile, sha256);
+      if (size && got !== size) throw new HttpError(422, `大小不符：声明 ${size}，实际 ${got}`);
+      await fsp.rename(tempFile, target);
+    } catch (error) {
+      await fsp.unlink(tempFile).catch(() => {});
+      throw error;
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  // 写进清单（写库串行队列）
+  const actor = actorOf(req) || 'admin';
+  await writeLibrary(async () => {
+    const manifest = await readManifestFile(collection);
+    if (!manifest) throw new HttpError(404, '该分组的清单还没生成');
+    await attachToManifest(collection, manifest, key, { folder, name, size, sha256 }, actor, 'api');
+  });
+
+  return json(res, 200, { ok: true, key, reused });
+});
 
 // 入库推送：队列、发送、重试全在 tree2-ingest-push.mjs。
 // 这里只负责把「读配置 / 读 manifest」这两项能力注进去，然后起轮询。
@@ -2303,16 +2395,26 @@ const ingestPush = createIngestPush({
 
 const UPLOG_FILE = path.join(SHARES_DIR, 'uplog.json');
 
-// 追加一条事件（直传/改名）到 uplog，tree2-publish 读取后应用到本地并清理
-async function appendUplog(entry) {
+// 追加一条事件到 uplog，本机镜像程序读出来把改动落到 D:\web\2027届。
+// 字段拼装与 type 取值全在 tree2-uplog.mjs 里（契约只此一份），这里只管读写这个 JSON 文件。
+// 调用方写法：appendUplog('upload', collection, { key, name, ... })
+async function appendUplog(type, collection, fields) {
   try {
+    let entry;
+    try {
+      entry = makeEvent(type, collection, fields);
+    } catch (error) {
+      // 契约写错是代码 bug，不是运行期故障：记下来但别把整条请求打断
+      console.error(`[tree2] uplog 事件不合法：${error.message}`);
+      return;
+    }
     let list = [];
     try {
       list = JSON.parse(await fsp.readFile(UPLOG_FILE, 'utf8'));
       if (!Array.isArray(list)) list = [];
     } catch { /* 首条 */ }
     list.push(entry);
-    if (list.length > 1000) list = list.slice(-1000);
+    if (list.length > UPLOG_MAX) list = list.slice(-UPLOG_MAX);
     await writeJsonAtomic(UPLOG_FILE, list, 1);
   } catch (error) {
     console.error('[tree2] 写入上传日志失败', error);

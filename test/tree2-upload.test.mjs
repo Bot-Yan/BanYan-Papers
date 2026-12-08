@@ -13,6 +13,7 @@ import { Script, createContext } from 'node:vm';
 
 const script = fileURLToPath(new URL('../scripts/tree2-files-server.mjs', import.meta.url));
 const preserveFolderIds = fileURLToPath(new URL('../scripts/tree2-preserve-folder-ids.mjs', import.meta.url));
+const uplogModule = fileURLToPath(new URL('../scripts/tree2-uplog.mjs', import.meta.url));
 const adminToken = 'local-test-admin-token';
 // WebDAV 分级账号口令：customer 只能上传，visitor 只读
 const customerToken = 'customer-secret-token-for-test-1234567890';
@@ -169,10 +170,20 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     return { status: response.status, headers: response.headers, body: await response.json() };
   }
   const create = (items, maxUses) => api('ctoken', { method: 'POST', body: { items, maxUses } });
-  const part = (file, { collection = '2026', token, index = 0 } = {}) => api(`files/${collection}/part?k=${encodeURIComponent(file.key)}&i=${index}&n=1&uploadId=${file.uploadId}`, { method: 'PUT', token, body: file.bytes });
-  const commit = (file, { collection = '2026', token, name = 'x.txt', folder = 'Shared', parts = 1 } = {}) => api(`files/${collection}/commit`, {
-    method: 'POST', token, body: { name, folder, parts, key: file.key, sha256: file.sha256, uploadId: file.uploadId, size: 99999 },
-  });
+  // 分片上传辅助：与服务器重建后的路由签名一致
+  //   PUT  files/:c/part?k=&i=&n=&uploadId=
+  //   POST files/:c/commit { key, name, folder: [], sha256, size, parts, uploadId }
+  const part = (file, { collection = '2026', token = adminToken, index = 0, parts = 1, bytes } = {}) =>
+    api(`files/${collection}/part?k=${encodeURIComponent(file.key)}&i=${index}&n=${parts}&uploadId=${file.uploadId}`,
+      { method: 'PUT', token, body: bytes ?? file.bytes });
+  const commit = (file, { collection = '2026', token = adminToken, name = 'x.txt', folder = ['Shared'], parts = 1, size, key } = {}) =>
+    api(`files/${collection}/commit`, {
+      method: 'POST', token,
+      // uploadId 必须与 part 阶段一致：会话目录是按 [collection,key,auth,uploadId] 哈希出来的，
+      // 一边传一边不传会算成两个目录，commit 报「缺第 0 片」。
+      body: { name, folder, parts, key: key ?? file.key, sha256: file.sha256, size: size ?? file.bytes.length,
+              uploadId: file.uploadId },
+    });
 
 
   const file = fixture('existing fixture');
@@ -825,6 +836,94 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(missing.status, 404);
   });
 
+  await t.test('分片上传：part → commit 落库写清单，秒传命中 reused:true', async () => {
+    const collection = '2041';
+    await writeFile(join(data, collection + '.json'), JSON.stringify({
+      schema: 'tree2/2', collection, title: '分片上传测试', sections: {}, items: [],
+    }));
+
+    const bytes = Buffer.from('tree2 chunked upload fixture ' + Date.now());
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const key = `${sha256.slice(0, 2)}/${sha256}.txt`;
+    const uploadId = createHash('md5').update(sha256 + 'part-test').digest('hex');
+
+    // ① 秒传探测：还没入库
+    const before = await api(`files/${collection}?h=${sha256}&ext=.txt`);
+    assert.equal(before.status, 200);
+    assert.equal(before.body.exists, false);
+
+    // ② 传分片（单片）
+    const put = await part({ key, bytes, uploadId, sha256 }, { collection, parts: 1 });
+    assert.equal(put.status, 200, `part => ${put.status} ${JSON.stringify(put.body)}`);
+    assert.equal(put.body.ok, true);
+    assert.equal(put.body.received, bytes.length);
+
+    // ③ commit：合并 + 校验 + 写清单
+    const done = await commit({ key, sha256, bytes, uploadId }, {
+      collection, name: '甲卷.pdf', folder: ['Z1上传自检', '答案（含解析）'], parts: 1,
+    });
+    assert.equal(done.status, 200, `commit => ${done.status} ${JSON.stringify(done.body)}`);
+    assert.equal(done.body.ok, true);
+    assert.equal(done.body.reused, false);
+    assert.equal(done.body.key, key);
+
+    // ④ 清单里应出现 条目 → 子目录 → 文件
+    const manifest = await readManifest(collection);
+    const item = manifest.items.find((b) => b.name === 'Z1上传自检');
+    assert.ok(item, '应新建条目');
+    const sub = (item.tree.c || []).find((c) => c.t === 'd' && c.n === '答案（含解析）');
+    assert.ok(sub, '应新建子目录');
+    const node = (sub.c || []).find((c) => c.t === 'f' && c.n === '甲卷.pdf');
+    assert.ok(node, '文件应挂在子目录下');
+    assert.equal(node.k, key);
+    assert.equal(node.h, sha256);
+    assert.equal(node.s, bytes.length);
+
+    // ⑤ 再探测：应命中
+    const after = await api(`files/${collection}?h=${sha256}&ext=.txt`);
+    assert.equal(after.body.exists, true);
+    assert.equal(after.body.key, key);
+
+    // ⑥ 秒传：同 key 再 commit 一次（不传分片），reused 必须为 true
+    const again = await commit({ key, sha256, bytes, uploadId }, {
+      collection, name: '甲卷（副本）.pdf', folder: ['Z1上传自检'], parts: 1,
+    });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.reused, true, '对象已在库时应走秒传');
+
+    // ⑦ 校验：sha256 与 key 不一致 → 400
+    const badKey = `00/${'0'.repeat(64)}.txt`;
+    const mismatch = await api(`files/${collection}/commit`, {
+      method: 'POST', body: { name: 'x.txt', folder: ['A'], key: badKey, sha256, size: 1, parts: 1 },
+    });
+    assert.equal(mismatch.status, 400);
+
+    // ⑧ 校验：folder 为空 → 400
+    const noFolder = await api(`files/${collection}/commit`, {
+      method: 'POST', body: { name: 'x.txt', folder: [], key, sha256, size: 1, parts: 1 },
+    });
+    assert.equal(noFolder.status, 400);
+  });
+
+  await t.test('分片上传：缺片时 commit 报 409 而不是静默成功', async () => {
+    const collection = '2042';
+    await writeFile(join(data, collection + '.json'), JSON.stringify({
+      schema: 'tree2/2', collection, title: '缺片测试', sections: {}, items: [],
+    }));
+    const bytes = Buffer.from('missing part fixture');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const key = `${sha256.slice(0, 2)}/${sha256}.txt`;
+    const uploadId = createHash('md5').update(sha256 + 'missing').digest('hex');
+    // 只传第 0 片，却声明 2 片
+    const firstPart = await api(`files/${collection}/part?k=${encodeURIComponent(key)}&i=0&n=2&uploadId=${uploadId}`,
+      { method: 'PUT', body: bytes });
+    assert.equal(firstPart.status, 200);
+    const done = await api(`files/${collection}/commit`, {
+      method: 'POST', body: { name: 'z.txt', folder: ['B'], key, sha256, size: bytes.length, parts: 2, uploadId },
+    });
+    assert.equal(done.status, 409, `缺片应 409，实际 ${done.status}`);
+  });
+
   await t.test('whole item can be merged into another item', async () => {
     const collection = '2032';
     const entry = name => ({ t: 'f', n: name, k: file.key, s: file.bytes.length });
@@ -889,5 +988,101 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(bearer.status, 204, 'Bearer 管理员不受用户名配置影响');
   });
 
+  // uplog 是服务器和本机镜像之间的唯一事件渠道。2026-12-07 实测生产 uplog 里有三套字段名
+  // （collection 12 条 / group 15 条 / season 6 条）和两个孤儿类型（batch、stage-rename），
+  // 本地 pull 只认其中一种，另外那批事件被静默丢掉。这些用例把契约钉住——
+  // 注释里的约定靠不住，只有测试能拦住下一次手写事件对象。
+  await t.test('uplog: every event the server writes uses the collection field only', async () => {
+    const collection = '2038';
+    const up = fixture('uplog contract');
+    const manifest = () => readFile(join(data, collection + '.json'), 'utf8').then(JSON.parse);
+    await writeFile(join(data, collection + '.json'), JSON.stringify({ collection, items: [
+      { name: '原集合', section: 'A', tree: { n: '原集合', t: 'd', folderId: 'aaaa', c: [] } },
+      { name: '目标集合', section: 'A', tree: { n: '目标集合', t: 'd', folderId: 'bbbb', c: [] } },
+    ] }));
+    const readUplog = async () => JSON.parse(await readFile(join(shares, 'uplog.json'), 'utf8'));
+
+    // ① 站内上传已随 a580c0e 移除（上传只走 WebDAV），所以 upload 事件由下面的 WebDAV PUT 覆盖。
+
+    // ② WebDAV 上传 + 建目录 + 改名 + 删除
+    const dav = (p) => `${origin}/webdav/${collection}/${p}`;
+    // Destination 头只能是 ByteString：中文必须百分号编码，否则 fetch 直接抛 TypeError
+    const davDest = (p) => `${origin}/webdav/${collection}/${p.split('/').map(encodeURIComponent).join('/')}`;
+    const davAuth = { Authorization: `Bearer ${adminToken}` };
+    const put = await fetch(dav('原集合/webdav卷.pdf'), { method: 'PUT', headers: davAuth, body: 'dav', signal: AbortSignal.timeout(10000) });
+    assert.ok(put.status === 201 || put.status === 204, `PUT => ${put.status}`);
+    const mk = await fetch(dav('原集合/新建页'), { method: 'MKCOL', headers: davAuth, signal: AbortSignal.timeout(10000) });
+    assert.equal(mk.status, 201);
+    const move = await fetch(dav('原集合/新建页'), {
+      method: 'MOVE', headers: { ...davAuth, Destination: davDest('原集合/改名页') }, signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(move.status, 201);
+    const del = await fetch(dav('原集合/webdav卷.pdf'), { method: 'DELETE', headers: davAuth, signal: AbortSignal.timeout(10000) });
+    assert.equal(del.status, 204);
+
+    // ③ 站内改名与删除（POST /rename、POST /remove）——path 是 / 分隔的字符串
+    const renamed = await api('rename', { method: 'POST', body: { collection, path: '原集合', newName: '改过的集合' } });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    const afterRename = await manifest();
+    assert.equal(afterRename.items[0].name, '改过的集合');
+    const removed = await api('remove', { method: 'POST', body: { collection, path: '改过的集合/改名页' } });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+
+    const list = await readUplog();
+    assert.ok(list.length >= 8, `uplog 事件太少：${list.length}`);
+    // uplog 是全服务共用的，前面的用例也往里写过：只校验「每条都合规」，不假定只有本条资料库
+    for (const e of list) {
+      assert.equal(e.group, undefined, `事件里还有 group 字段：${JSON.stringify(e)}`);
+      assert.equal(e.season, undefined, `事件里还有 season 字段：${JSON.stringify(e)}`);
+      assert.ok(typeof e.collection === 'string' && e.collection.length > 0, `事件缺 collection：${JSON.stringify(e)}`);
+      assert.equal(typeof e.at, 'string');
+      assert.ok(!Number.isNaN(Date.parse(e.at)), `at 不是时间戳：${JSON.stringify(e)}`);
+      assert.ok(!/^(batch|stage-rename|remove|rename|move|mkdir)$/.test(e.type), `事件类型是旧的孤儿值：${e.type}`);
+    }
+    // 本次用例产生的这几条必须真的在（否则上面的循环可能只是没覆盖到我们的写点）
+    const mine = list.filter((e) => e.collection === collection);
+    const types = new Set(mine.map((e) => e.type));
+    for (const want of ['upload', 'page', 'dir-move', 'file-remove', 'item-move']) {
+      assert.ok(types.has(want), `uplog 里没有 ${want} 事件，产事件的地方没有被覆盖：${[...types].join(', ')}`);
+    }
+    // 删除整条集合应当记成 item-remove（不是笼统的 remove）
+    const del2 = await api('remove', { method: 'POST', body: { collection, path: '改过的集合' } });
+    assert.equal(del2.status, 200, JSON.stringify(del2.body));
+    const kinds = (await readUplog()).map((e) => e.type);
+    assert.ok(kinds.includes('item-remove'), `删除整条条目应记 item-remove：${kinds.join(', ')}`);
+  });
+
+  await t.test('uplog: contract rejects unknown types and fills collection/at itself', async () => {
+    const { makeEvent, normalizeEvent, eventFingerprint, EVENT_TYPES } = await import(pathToFileURL(uplogModule).href);
+    // 12-01 之前的孤儿类型：写进去时就得炸，而不是等本地程序读不懂
+    assert.throws(() => makeEvent('stage-rename', '2027', { name: 'x' }), /未知事件类型/);
+    assert.throws(() => makeEvent('batch', '2027', { name: 'x' }), /未知事件类型/);
+    assert.throws(() => makeEvent('upload', '', { key: 'k' }), /缺少 collection/);
+    const made = makeEvent('upload', '2027', { key: 'k', name: 'n' });
+    assert.equal(made.type, 'upload');
+    assert.equal(made.collection, '2027');
+    assert.equal(made.group, undefined);
+    assert.ok(!Number.isNaN(Date.parse(made.at)));
+    // 生产 uplog 里还躺着旧事件：读端必须能归一化，不能因为字段名变了就当没看见
+    const legacyGroup = normalizeEvent({ type: 'upload', group: '2027', key: 'k', name: 'n' });
+    assert.equal(legacyGroup.collection, '2027');
+    assert.equal(legacyGroup.group, undefined);
+    const legacySeason = normalizeEvent({ type: 'batch', season: '2027届', name: 'x' });
+    assert.equal(legacySeason.collection, '2027', '「届」后缀要剥掉');
+    assert.equal(legacySeason.type, 'item');
+    const legacyStage = normalizeEvent({ type: 'stage-rename', group: '2027', stage: 'D', name: '十二月·月考', newName: 'D十二月·月考' });
+    assert.equal(legacyStage.type, 'item-move');
+    assert.equal(legacyStage.path, 'D十二月·月考');
+    assert.equal(legacyStage.stage, undefined);
+    // 认不出来的返回 null，调用方据此记账而不是静默吞掉
+    assert.equal(normalizeEvent({ type: 'who-knows', group: '2027' }), null);
+    assert.equal(normalizeEvent({ type: 'upload' }), null);
+    assert.equal(normalizeEvent(null), null);
+    // 指纹只用事件自身内容：同一个事件在数组里挪来挪去，指纹不变
+    const a = eventFingerprint({ at: 't', collection: '2027', type: 'upload', key: 'k', name: 'n' });
+    assert.equal(a, eventFingerprint({ at: 't', collection: '2027', type: 'upload', key: 'k', name: 'n' }));
+    assert.notEqual(a, eventFingerprint({ at: 't', collection: '2027', type: 'upload', key: 'k2', name: 'n' }));
+    assert.ok(EVENT_TYPES.includes('upload') && EVENT_TYPES.includes('item-move'));
+  });
 
 });

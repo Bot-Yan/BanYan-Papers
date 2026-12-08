@@ -27,6 +27,8 @@ import { pipeline } from 'node:stream/promises';
 import { Writable } from 'node:stream';
 // 目录身份的唯一实现：主服务、WebDAV、离线重扫共用，避免各写一份后不一致
 import { assignFolderIds } from './tree2-folders.mjs';
+// uplog 契约的唯一实现：字段名与 type 取值都在那边，这里不手写事件对象
+import { UPLOG_MAX, makeEvent } from './tree2-uplog.mjs';
 
 const XML = 'application/xml; charset=utf-8';
 
@@ -143,15 +145,23 @@ export function createWebdavHandler({
     await fsp.rename(tmp, manifestFile(group));
   }
 
-  async function appendUplog(entry) {
+  // 契约在 tree2-uplog.mjs（makeEvent），这里只负责把这批事件写进同一个 JSON。
+  async function appendUplog(type, collection, fields) {
     try {
+      let entry;
+      try {
+        entry = makeEvent(type, collection, fields);
+      } catch (error) {
+        log(`[webdav] uplog 事件不合法：${error.message}`);
+        return;
+      }
       let list = [];
       try {
         list = JSON.parse(await fsp.readFile(uplogFile, 'utf8'));
         if (!Array.isArray(list)) list = [];
       } catch { /* 首条 */ }
       list.push(entry);
-      if (list.length > 1000) list = list.slice(-1000);
+      if (list.length > UPLOG_MAX) list = list.slice(-UPLOG_MAX);
       const tmp = `${uplogFile}.${process.pid}.tmp`;
       await fsp.writeFile(tmp, JSON.stringify(list, null, 1));
       await fsp.rename(tmp, uplogFile);
@@ -575,7 +585,7 @@ export function createWebdavHandler({
       const duplicate = !emptyUpload && now - (recentPushes.get(pushSignature) || 0) <= PUSH_DEDUPE_MS;
       if (!emptyUpload && !duplicate) recentPushes.set(pushSignature, now);
       if (!emptyUpload && !duplicate) {
-        await appendUplog({ group: group, key, name: fileName, folder: segs.slice(1, -1).join('/'), sha256, at: new Date().toISOString() });
+        await appendUplog('upload', group, { key, name: fileName, folder: segs.slice(1, -1).join('/'), sha256 });
       }
       // 入库推送：和主服务的上传接口一样，WebDAV 写入也要排队一条事件。
       if (ingestPush && !emptyUpload && !duplicate) {
@@ -610,7 +620,7 @@ export function createWebdavHandler({
       m.items = [...(m.items || []), newBatch({ name, sectionOf, typeOf })];
       m.items.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }));
       await saveManifest(group, m);
-      await appendUplog({ type: 'item', group: group, name, at: new Date().toISOString() });
+      await appendUplog('item', group, { name });
       log(`[webdav] MKCOL 集合 ${segs.join('/')}`);
       res.writeHead(201);
       return res.end();
@@ -627,7 +637,7 @@ export function createWebdavHandler({
     if ((node.c || []).some((c) => c.n === name)) { res.writeHead(405); return res.end('同名条目已存在'); }
     (node.c = node.c || []).push({ n: name, t: 'd', c: [] });
     await saveManifest(group, m);
-    await appendUplog({ type: 'mkdir', group: group, path: segs.slice(1, -1).join('/'), name, at: new Date().toISOString() });
+    await appendUplog('page', group, { path: segs.slice(1, -1).join('/'), name });
     log(`[webdav] MKCOL ${segs.join('/')}`);
     res.writeHead(201);
     res.end();
@@ -645,7 +655,7 @@ export function createWebdavHandler({
       collectKeys(item.tree, candidates);
       m.items = (m.items || []).filter((b) => b !== item);
       await saveManifest(group, m);
-      await appendUplog({ type: 'remove', group: group, kind: 'item', path: segs.join('/'), name: item.name, at: new Date().toISOString() });
+      await appendUplog('item-remove', group, { kind: 'item', path: segs.join('/'), name: item.name });
       const deleted = await recycle(candidates, item.name);
       log(`[webdav] DELETE 集合 ${segs.join('/')}${deleted.length ? `（回收 ${deleted.length} 个对象）` : ''}`);
       res.writeHead(204);
@@ -661,10 +671,13 @@ export function createWebdavHandler({
     if (idx < 0) { res.writeHead(404); return res.end(); }
     // 摘除前记下 key：清单落盘后才能判断这个对象是否还被别处引用
     const candidates = new Set();
-    collectKeys(parent.c[idx], candidates);
+    // 删的是文件还是子目录，按节点类型判（segs 是 [资料库, 条目, …目录, 名字]，
+    // 用段数猜会差一层——条目下的直接子项段数是 3，既不是 2 也不是 4）
+    const removedNode = parent.c[idx];
+    collectKeys(removedNode, candidates);
     parent.c.splice(idx, 1);
     await saveManifest(group, m);
-    await appendUplog({ type: 'remove', group: group, path: segs.join('/'), name, at: new Date().toISOString() });
+    await appendUplog(removedNode.t === 'f' ? 'file-remove' : 'dir-remove', group, { path: segs.join('/'), name });
     // 无引用则回收对象本体（与 console 删除同语义）
     const deleted = await recycle(candidates, name);
     log(`[webdav] DELETE ${segs.join('/')}${deleted.length ? `（回收 ${deleted.length} 个对象）` : ''}`);
@@ -720,7 +733,7 @@ export function createWebdavHandler({
       item.type = typeOf(newName);
       item.date = (/(\d{4}[.\-年]\d{1,2})/.exec(newName) || [, ''])[1];
       await saveManifest(group, m);
-      await appendUplog({ type: 'rename', group: group, kind: 'item', path: oldName, name: '', newName, at: new Date().toISOString() });
+      await appendUplog('item-move', group, { kind: 'item', path: oldName, name: '', newName });
       log(`[webdav] MOVE 集合 ${oldName} → ${newName}`);
       res.writeHead(201);
       return res.end();
@@ -760,7 +773,9 @@ export function createWebdavHandler({
     src.node.n = newName;
     (dstParent.c = dstParent.c || []).push(src.node);
     await saveManifest(group, m);
-    await appendUplog({ type: 'move', group: group, source: segs.join('/'), destination: toSegs.join('/'), kind: src.node.t === 'f' ? 'file' : 'dir', at: new Date().toISOString() });
+    await appendUplog(src.node.t === 'f' ? 'file-move' : 'dir-move', group, {
+      source: segs.join('/'), destination: toSegs.join('/'), kind: src.node.t === 'f' ? 'file' : 'dir',
+    });
     log(`[webdav] MOVE ${segs.join('/')} → ${toSegs.join('/')}`);
     res.writeHead(201);
     res.end();
