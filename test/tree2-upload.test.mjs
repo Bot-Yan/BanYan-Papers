@@ -796,31 +796,35 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal((await response.json()).icp, '闽ICP备00000000号-1');
   });
 
-  await t.test('totals.batches 随条目增删更新（防止僵尸字段回归）', async () => {
-    // 背景：`batches` 是 batch→item 改名前的旧字段名，recalcManifestStats 曾经
-    // 只重算 files/dirs/bytes、不重算 batches，于是它永远停在历史值
-    // （2026-12-08 实测停在 21，而实际 23 条）。有消费端照着它算「N 场」。
+  await t.test('totals.batches 不再被维护（旧字段彻底退场）', async () => {
+    // 背景：`batches` 是 batch→item 改名前的旧字段名，改名后没有任何实现维护它，
+    // 历史清单里残留的值永远是旧的（2026-12-08 实测停在 21，实际 23 条），
+    // 曾骗过 eea-bot 的状态抬头显示「21 场」。
+    //
+    // 决定：**不再往清单里写这个字段**，条目数以 items 数组为准。
+    // 这条测试同时守住两件事：写盘后会清掉残留值；条目数请直接数 items。
     const collection = '2043';
     await writeFile(join(data, collection + '.json'), JSON.stringify({
       schema: 'tree2/2', collection, title: '计数测试',
       sections: {}, items: [],
+      // 故意塞一个历史残留值，模拟线上老清单
+      totals: { batches: 999 },
     }));
     const read = async () => JSON.parse(await readFile(join(data, collection + '.json'), 'utf8'));
-
-    assert.equal((await read()).totals?.batches ?? 0, 0, '空清单 batches 应为 0');
 
     for (const name of ['A1甲', 'A2乙', 'B1丙']) {
       const r = await api('items', { method: 'POST', body: { collection, name } });
       assert.equal(r.body.created, true);
     }
-    assert.equal((await read()).totals.batches, 3, '建 3 条后 batches 应为 3');
-    // 与 items 长度始终一致
-    assert.equal((await read()).totals.batches, (await read()).items.length);
+    const after = await read();
+    assert.equal(after.items.length, 3, '条目数看 items.length');
+    assert.equal(after.totals.batches, undefined, '残留的 batches 应被清掉，不再写回');
 
     const del = await api('remove', { method: 'POST', body: { collection, path: 'A2乙' } });
     assert.equal(del.status, 200);
-    assert.equal((await read()).totals.batches, 2, '删 1 条后 batches 应为 2');
-    assert.equal((await read()).totals.batches, (await read()).items.length);
+    const final = await read();
+    assert.equal(final.items.length, 2, '删 1 条后 items.length 应为 2');
+    assert.equal(final.totals.batches, undefined, '删条目后也不应写回 batches');
   });
 
   await t.test('POST /section creates a section definition in the manifest', async () => {

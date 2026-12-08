@@ -242,10 +242,10 @@ test('搜索：集合级拼音（tree.p）在右侧结果里也能命中', async
 test('Z 阶段和 A/B/C 一样是父组：即使只有 1 个集合也不穿透', async () => {
   // 2026-12-03 线上现象：左树里 A/B/C 显示成「A · 八月 · 开学考」这种父组，
   // 而 Z 直接显示成集合名「Z【英语】湖南华东师大附中…」，层级不一致。
-  // 根因：renderTree() 判断穿透时只看 batches.length === 1，绕过了 isSoloSection() 的 Z 例外。
+  // 根因：renderTree() 判断穿透时只看 items.length === 1，绕过了 isSoloSection() 的 Z 例外。
   //
   // 这条测试必须走 renderTree()，不能只调 isSoloSection()——
-  // 只调辅助函数的话，就算渲染入口退回 batches.length === 1 也测不出来。
+  // 只调辅助函数的话，就算渲染入口退回 items.length === 1 也测不出来。
   const manifest = {
     collection: '2027', title: '2027',
     sections: { A: { name: '八月 · 开学考' }, Z: { name: '冲刺卷' } },
