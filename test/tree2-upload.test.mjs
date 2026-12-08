@@ -796,6 +796,33 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal((await response.json()).icp, '闽ICP备00000000号-1');
   });
 
+  await t.test('totals.batches 随条目增删更新（防止僵尸字段回归）', async () => {
+    // 背景：`batches` 是 batch→item 改名前的旧字段名，recalcManifestStats 曾经
+    // 只重算 files/dirs/bytes、不重算 batches，于是它永远停在历史值
+    // （2026-12-08 实测停在 21，而实际 23 条）。有消费端照着它算「N 场」。
+    const collection = '2043';
+    await writeFile(join(data, collection + '.json'), JSON.stringify({
+      schema: 'tree2/2', collection, title: '计数测试',
+      sections: {}, items: [],
+    }));
+    const read = async () => JSON.parse(await readFile(join(data, collection + '.json'), 'utf8'));
+
+    assert.equal((await read()).totals?.batches ?? 0, 0, '空清单 batches 应为 0');
+
+    for (const name of ['A1甲', 'A2乙', 'B1丙']) {
+      const r = await api('items', { method: 'POST', body: { collection, name } });
+      assert.equal(r.body.created, true);
+    }
+    assert.equal((await read()).totals.batches, 3, '建 3 条后 batches 应为 3');
+    // 与 items 长度始终一致
+    assert.equal((await read()).totals.batches, (await read()).items.length);
+
+    const del = await api('remove', { method: 'POST', body: { collection, path: 'A2乙' } });
+    assert.equal(del.status, 200);
+    assert.equal((await read()).totals.batches, 2, '删 1 条后 batches 应为 2');
+    assert.equal((await read()).totals.batches, (await read()).items.length);
+  });
+
   await t.test('POST /section creates a section definition in the manifest', async () => {
     const collection = '2039';
     // 直接写一份最小清单：section 接口只认已存在的清单（与 POST /items 一样，不负责建库）

@@ -396,6 +396,13 @@ function recalcManifestStats(manifest) {
   manifest.totals = manifest.totals || {};
   manifest.totals.files = (manifest.items || []).reduce((n, b) => n + b.files, 0);
   manifest.totals.bytes = (manifest.items || []).reduce((n, b) => n + b.bytes, 0);
+  // ⚠️ `batches` 是 batch→item 改名前的旧字段名，但清单里一直留着值，
+  // 于是有消费端（eea-bot 的状态抬头）照着它算「N 场」。
+  // 这里以前没人重算，导致它永远停在历史值（2026-12-08 实测卡在 21，实际 23 条）。
+  // 现在把它写成真值，避免别处再被这个僵尸字段坑。
+  // 注意：这是「条目总数」（含合集型父壳），与「有文件的场次」口径不同；
+  //      需要后者的消费端请自行按 files>0 过滤，别再拿 batches 顶替。
+  manifest.totals.batches = (manifest.items || []).length;
 }
 
 // ---------------------------------------------------------------- 接口：清单
