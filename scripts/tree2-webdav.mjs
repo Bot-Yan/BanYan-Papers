@@ -9,88 +9,40 @@
  *
  * 读：GET 文件 → 对象库流式返回（支持 Range）；PROPFIND → 目录与属性
  *
- * ⚠️ 只读（2026-12-09 站主要求）：WebDAV 现在只提供浏览与下载。
- *   PUT / MKCOL / DELETE / MOVE / PROPPATCH 一律 403。
- *   改资料请走网页管理台、eea-bot 的 /状态 命令，或直接调 /api/tree2/*。
+ * ⚠️ 只读（2026-12-09 站主要求）：WebDAV 只提供浏览与下载。
+ *   PUT / MKCOL / DELETE / MOVE 一律 403。
+ *   PROPPATCH / LOCK / UNLOCK 是客户端兼容用的空实现（只回成功/假锁），不改资料。
  *
- *   下面提到的写路径实现（PUT/MKCOL/DELETE/MOVE 分支、入库推送、对象回收）
- *   **仍保留在代码里**，只是 `allows()` 不再放行，所以永远走不到。
- *   保留它们是为了将来若恢复写能力，只改 `allows()` 一处即可。
+ *   写路径（PUT/MKCOL/DELETE/MOVE 的实现）已于 2026-12-09 按站主要求**整段删除**，
+ *   连同入库推送、对象回收、uplog 写入一起删掉了——WebDAV 这一层不再有任何
+ *   修改资料库的能力，连代码都没有。改资料请走：
+ *     · 网页管理台
+ *     · eea-bot 的 /状态 命令
+ *     · 直接调 /api/tree2/*（那才是机器人用的写接口，鉴权是主口令 Bearer）
  *
  * 鉴权：只剩**一个只读账号**。Basic 密码填 TREE2_VISITOR_TOKEN（也接受 Bearer）；
  *   用户名默认随意，可用 TREE2_VISITOR_USER 指定（配了就必须一致）。
  *   主口令 TREE2_TOKEN / TREE2_WEBDAV_TOKEN / TREE2_CUSTOMER_TOKEN 都**不再接受**。
  */
-import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { Writable } from 'node:stream';
-// 目录身份的唯一实现：主服务、WebDAV、离线重扫共用，避免各写一份后不一致
-import { assignFolderIds } from './tree2-folders.mjs';
-// uplog 契约的唯一实现：字段名与 type 取值都在那边，这里不手写事件对象
-import { UPLOG_MAX, makeEvent } from './tree2-uplog.mjs';
 
 const XML = 'application/xml; charset=utf-8';
-
-/**
- * 软件副产物文件名（Office 锁文件、系统元数据、半截下载）。
- *
- * WPS/Office 打开文档会在同目录写 `~$文件名.docx`，WebDAV 客户端会把它当普通文件
- * 上传；macOS 会写 `._xxx`，Windows 资源管理器会写 `Thumbs.db`/`desktop.ini`。
- * 这些既不该进资料清单，也不该触发「新资料入库」推送。
- *
- * 与 tree2-ingest-push.mjs 的 TRANSIENT_FILE 保持同一套规则：
- * 推送层再挡一次，是为了不漏掉主服务的上传接口那条路径。
- */
-const TRANSIENT_NAME = [
-  /^~\$/,                    // Office/WPS 锁文件
-  /^\.~lock\./,              // LibreOffice 锁文件
-  /^\._/,                    // macOS 资源分支
-  /^\.DS_Store$/i,           // macOS 目录元数据
-  /^(?:Thumbs\.db|desktop\.ini)$/i, // Windows 目录元数据
-  /\.(?:tmp|part|crdownload|download)$/i, // 浏览器/下载器半成品
-];
-const isTransientName = (name) => {
-  const base = String(name || '').split('/').pop();
-  return Boolean(base) && TRANSIENT_NAME.some((re) => re.test(base));
-};
-
-/** 丢弃写入内容用的接收器：临时文件也要把请求体读完，否则客户端会报连接错误。 */
-const devNullSink = () => new Writable({ write(chunk, encoding, callback) { callback(); } });
-
-/** 新建集合节点（与主服务 newBatch 同结构：名字推导 stage/type/date + 空目录树）。 */
-function newBatch({ name, sectionOf, typeOf }) {
-  return {
-    name,
-    section: sectionOf(name),
-    type: typeOf(name),
-    date: (/(\d{4}[.\-年]\d{1,2})/.exec(name) || [, ''])[1],
-    files: 0, dirs: 0, bytes: 0, subj: [],
-    tree: { n: name, t: 'd', folderId: randomUUID(), c: [] },
-  };
-}
 
 export function createWebdavHandler({
   dataDir,        // 清单目录（.../public/tree2/data）
   objectsDir,     // 对象库（.../storage/tree2/objects）
-  uplogFile,      // uplog.json
-  writeLibrary,   // 可选：主服务的串行写队列。WebDAV 的清单读-改-写进同一把锁，
-                  // 否则并发 PUT 会互相覆盖（实测两个并发 PUT 常常只剩一个条目）
   // ⚠️ 2026-12-09 站主要求：WebDAV 只保留一个**只读**账号。
   // 这里不再有 token / webdavToken / customerToken —— 也就是说**没有任何
   // 配置能让 WebDAV 写**，想恢复写权限必须改代码，这是有意的硬限制。
   // 主口令（TREE2_TOKEN）只给 HTTP API 用。
   visitorToken,   // 访客口令：只读（列出 + 下载）；这是唯一能连 WebDAV 的凭据
   visitorUser,    // 可选：Basic 用户名需匹配（TREE2_VISITOR_USER，不配则用户名随意）
-  collectGarbage, // 可选：删除后回收无引用对象（由主服务注入，做全库引用检查）
-  ingestPush,     // 可选：入库推送队列（主服务注入），WebDAV 上传后也要通知
   readCacheDir,   // 可选：WebDAV 读缓存目录。设了才启用「本地读缓存」（见下）
   readCacheBytes = 512 * 1024 * 1024, // 读缓存容量上限，默认 512MB；超出按 LRU 淘汰
-  sectionOf = (name) => (/^[ABCDEFGHZ]/i.test(name) ? name.slice(0, 1).toUpperCase() : '省外'),
-  typeOf = () => '考试',
   groupLabel = (y) => String(y),
   log = () => {},
 }) {
@@ -107,66 +59,12 @@ export function createWebdavHandler({
   const badSeg = (s) => !s || s === '.' || s === '..' || /[\\/\x00-\x1f]/.test(s);
 
   /** 收集节点自身的 key 及其子树里的所有文件 key（删除前调用）。 */
-  function collectKeys(node, out) {
-    if (!node) return out;
-    if (node.t === 'f') {
-      if (node.k) out.add(node.k);
-      return out;
-    }
-    for (const c of node.c || []) collectKeys(c, out);
-    return out;
-  }
-
   const manifestFile = (group) => path.join(dataDir, `${group}.json`);
 
   async function loadManifest(group) {
     const raw = await fsp.readFile(manifestFile(group), 'utf8').catch(() => null);
     if (!raw) throw Object.assign(new Error('该分组的清单还没生成'), { status: 404 });
     return JSON.parse(raw);
-  }
-
-  async function saveManifest(group, m) {
-    const countFiles = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? countFiles(c) : 1), 0);
-    const countDirs = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? countDirs(c) + 1 : 0), 0);
-    const sumBytes = (n) => (n.c || []).reduce((x, c) => x + (c.t === 'd' ? sumBytes(c) : c.s || 0), 0);
-    // 写盘前补齐所有目录的 folderId：推送、口令、稳定分享链接都靠它定位目录。
-    // 用共享的 assignFolderIds（主服务/离线重扫同一份实现），不要在这里另写一份。
-    assignFolderIds(m);
-    for (const b of m.items || []) {
-      b.files = countFiles(b.tree);
-      b.dirs = countDirs(b.tree);
-      b.bytes = sumBytes(b.tree);
-    }
-    m.totals = m.totals || {};
-    m.totals.files = (m.items || []).reduce((n, b) => n + b.files, 0);
-    m.totals.bytes = (m.items || []).reduce((n, b) => n + b.bytes, 0);
-    m.totals.uniqueFiles = null;
-    const tmp = `${manifestFile(group)}.${process.pid}.dav.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(m, null, 2));
-    await fsp.rename(tmp, manifestFile(group));
-  }
-
-  // 契约在 tree2-uplog.mjs（makeEvent），这里只负责把这批事件写进同一个 JSON。
-  async function appendUplog(type, collection, fields) {
-    try {
-      let entry;
-      try {
-        entry = makeEvent(type, collection, fields);
-      } catch (error) {
-        log(`[webdav] uplog 事件不合法：${error.message}`);
-        return;
-      }
-      let list = [];
-      try {
-        list = JSON.parse(await fsp.readFile(uplogFile, 'utf8'));
-        if (!Array.isArray(list)) list = [];
-      } catch { /* 首条 */ }
-      list.push(entry);
-      if (list.length > UPLOG_MAX) list = list.slice(-UPLOG_MAX);
-      const tmp = `${uplogFile}.${process.pid}.tmp`;
-      await fsp.writeFile(tmp, JSON.stringify(list, null, 1));
-      await fsp.rename(tmp, uplogFile);
-    } catch { /* 事件日志失败不影响主流程 */ }
   }
 
   async function listGroups() {
@@ -252,19 +150,8 @@ export function createWebdavHandler({
 
   const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'LOCK', 'UNLOCK']);
 
-  // 入库推送去重：同一「集合/路径 + 存储键」在该窗口内只推一次。
-  // Windows 复制文件会写临时名再改名、失败还会重试，同一文件常 PUT 多次。
-  const PUSH_DEDUPE_MS = 10 * 60 * 1000;
-  const recentPushes = new Map();
-
   /**
-   * 这个角色能否用这个方法操作该路径。
-   * segs 是 /webdav/ 之后的路径段（如 ['2027', '集合', '子目录', 'a.pdf']）。
-   * customer 额外限制：不能新建集合（MKCOL 至少要到第 3 段，即集合内的目录）。
-   */
-  /**
-   * 这个角色能否用这个方法操作该路径。
-   * segs 是 /webdav/ 之后的路径段（如 ['2027', '集合', '子目录', 'a.pdf']）。
+   * 这个角色能否用这个方法。
    *
    * 2026-12-09：只剩 visitor 一个身份，只给读方法。
    * admin / customer 分支已删除——WebDAV 上不存在写权限了。
@@ -506,292 +393,6 @@ export function createWebdavHandler({
     createReadStream(file).pipe(res);
   }
 
-  // 清单写操作（PUT/MKCOL/DELETE/MOVE）进主服务的串行写队列；未注入时就地执行（仅本机开发）
-  const inQueue = (fn) => (writeLibrary ? writeLibrary(fn) : fn());
-
-  async function handlePut(req, res, segs, role) {
-    if (segs.length < 3) { res.writeHead(409); return res.end('必须写到集合目录里'); }
-    const group = safeGroup(segs[0]);
-    const fileName = segs[segs.length - 1];
-    if (badSeg(fileName)) { res.writeHead(400); return res.end('文件名不合法'); }
-
-    // Office/WPS 打开文档会在同目录生成锁文件（~$xxx.docx），系统元数据（._xxx、
-    // Thumbs.db）同理。它们是软件副产物，不该出现在资料清单里，也不该推送。
-    // 这里直接收下但**不写清单**：客户端拿到 201 保持行为正常，资料库保持干净。
-    // （历史遗留的这类条目在 2026-12-02 一次性清理过，见 HANDOFF。）
-    if (isTransientName(fileName)) {
-      await pipeline(req, devNullSink()).catch(() => {});
-      res.writeHead(201, { 'Content-Length': '0' });
-      return res.end();
-    }
-
-    // 请求体先流式落盘（不在内存里攒整份文件），边写边算 sha256。
-    const tmp = path.join(objectsDir, '..', `.dav-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}.tmp`);
-    const hash = createHash('sha256');
-    let size = 0;
-    try {
-      await pipeline(req, async function* (source) {
-        for await (const chunk of source) { hash.update(chunk); size += chunk.length; yield chunk; }
-      }, createWriteStream(tmp));
-    } catch (error) {
-      await fsp.rm(tmp, { force: true }).catch(() => {});
-      log(`[webdav] PUT 接收失败 ${segs.join('/')}: ${error.message}`);
-      res.writeHead(500); return res.end('接收失败');
-    }
-    const sha256 = hash.digest('hex');
-    const ext = (/\.[a-z0-9]{1,8}$/i.exec(fileName) || [''])[0].toLowerCase();
-    const key = `${sha256.slice(0, 2)}/${sha256}${ext}`;
-    const dst = keyPath(key);
-    await fsp.mkdir(path.dirname(dst), { recursive: true });
-
-    // 清单的读-改-写与对象落盘放进主服务的串行写队列：
-    // 并发 PUT 互不覆盖，也不再和主服务的上传/整理互相踩清单。
-    // 任何一步失败都清掉临时文件：既不留孤儿对象，也不会留下缺对象的清单条目。
-    let existing;
-    let reusedObject = false;
-    try {
-      await inQueue(() => commitPut());
-    } catch (error) {
-      await fsp.rm(tmp, { force: true }).catch(() => {});
-      if (error && error.status) { res.writeHead(error.status); return res.end(error.message || ''); }
-      throw error;
-    }
-    log(`[webdav] PUT ${segs.join('/')} (${size} B) → ${key}${reusedObject ? '（复用已有对象）' : ''}`);
-    res.writeHead(existing ? 204 : 201);
-    res.end();
-
-    async function commitPut() {
-      const m = await loadManifest(group);
-      const item = (m.items || []).find((b) => b.name === segs[1]);
-      if (!item) throw Object.assign(new Error('集合不存在（先建集合再上传）'), { status: 409 });
-      let node = item.tree;
-      for (const s of segs.slice(2, -1)) {
-        let next = (node.c || []).find((c) => c.t === 'd' && c.n === s);
-        if (!next) { next = { n: s, t: 'd', c: [] }; (node.c = node.c || []).push(next); }
-        node = next;
-      }
-      existing = (node.c || []).find((c) => c.n === fileName && c.t === 'f');
-      // 顾客账号只能新建文件，或给自己刚传的 0 字节占位补真实内容；
-      // 覆盖别人的既有文件属于越权。
-      if (role === 'customer' && existing && existing.s > 0) {
-        throw Object.assign(new Error('顾客账号不能覆盖已有文件，请换一个文件名或找管理员'), { status: 403 });
-      }
-      const today = new Date().toISOString().slice(0, 10);
-      if (existing) {
-        Object.assign(existing, { s: size, h: sha256, k: key, e: ext, w: existing.w || today });
-      } else {
-        (node.c = node.c || []).push({ n: fileName, t: 'f', s: size, h: sha256, k: key, e: ext, w: today });
-      }
-      await saveManifest(group, m);
-      const existedObject = await fsp.stat(dst).catch(() => null);
-      reusedObject = Boolean(existedObject);
-      // 同哈希对象已存在 → 丢弃临时文件复用（不重复占空间）
-      await fsp.rename(tmp, dst).catch(async () => { await fsp.rm(tmp, { force: true }).catch(() => {}); });
-      // Windows 资源管理器上传会先 PUT 一个 0 字节占位、再 PUT 真实内容。
-      // 空文件既不该推送，也不能占用去重窗口——否则紧随其后的真实内容会被
-      // 误判成「重复 PUT」而永远不通知群里。
-      const emptyUpload = size === 0;
-      const pushSignature = `${item.name}/${segs.slice(1).join('/')}|${key}`;
-      const now = Date.now();
-      const duplicate = !emptyUpload && now - (recentPushes.get(pushSignature) || 0) <= PUSH_DEDUPE_MS;
-      if (!emptyUpload && !duplicate) recentPushes.set(pushSignature, now);
-      if (!emptyUpload && !duplicate) {
-        await appendUplog('upload', group, { key, name: fileName, folder: segs.slice(1, -1).join('/'), sha256 });
-      }
-      // 入库推送：和主服务的上传接口一样，WebDAV 写入也要排队一条事件。
-      if (ingestPush && !emptyUpload && !duplicate) {
-        // 只保留最近的一段，避免长期运行内存增长
-        if (recentPushes.size > 500) {
-          for (const [signature, at] of recentPushes) if (now - at > PUSH_DEDUPE_MS) recentPushes.delete(signature);
-        }
-        await ingestPush.enqueue({
-          group,
-          batchId: item.tree.folderId,
-          item: item.name,
-          name: fileName,
-          // 按实际身份标记来源：以前写死 'admin'，导致顾客/访客上传也显示「管理员上传」。
-          // enqueue 内部会把 'admin' 映射成 staff、其余映射成 guest。
-          origin: role,
-          key,
-          folder: segs.slice(1, -1),
-        }).catch((error) => log(`[webdav] 入库推送排队失败：${error.message}`));
-      }
-    }
-  }
-
-  async function handleMkcol(req, res, segs) {
-    if (segs.length < 2) { res.writeHead(405); return res.end('不能在分组下直接建目录'); }
-    const group = safeGroup(segs[0]);
-    const m = await loadManifest(group);
-    // /webdav/<分组>/<集合> 即新建集合（与 Console「新建集合」同语义）
-    if (segs.length === 2) {
-      const name = segs[1];
-      if (badSeg(name)) { res.writeHead(400); return res.end('集合名不合法'); }
-      if ((m.items || []).some((b) => b.name === name)) { res.writeHead(405); return res.end('同名集合已存在'); }
-      m.items = [...(m.items || []), newBatch({ name, sectionOf, typeOf })];
-      m.items.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }));
-      await saveManifest(group, m);
-      await appendUplog('item', group, { name });
-      log(`[webdav] MKCOL 集合 ${segs.join('/')}`);
-      res.writeHead(201);
-      return res.end();
-    }
-    const item = (m.items || []).find((b) => b.name === segs[1]);
-    if (!item) { res.writeHead(409); return res.end('集合不存在'); }
-    let node = item.tree;
-    for (const s of segs.slice(2, -1)) {
-      const next = (node.c || []).find((c) => c.t === 'd' && c.n === s);
-      if (!next) { res.writeHead(409); return res.end('上级目录不存在'); }
-      node = next;
-    }
-    const name = segs[segs.length - 1];
-    if ((node.c || []).some((c) => c.n === name)) { res.writeHead(405); return res.end('同名条目已存在'); }
-    (node.c = node.c || []).push({ n: name, t: 'd', c: [] });
-    await saveManifest(group, m);
-    await appendUplog('page', group, { path: segs.slice(1, -1).join('/'), name });
-    log(`[webdav] MKCOL ${segs.join('/')}`);
-    res.writeHead(201);
-    res.end();
-  }
-
-  async function handleDelete(req, res, segs) {
-    if (segs.length < 2) { res.writeHead(403); return res.end('不能删除分组'); }
-    const group = safeGroup(segs[0]);
-    const m = await loadManifest(group);
-    const item = (m.items || []).find((b) => b.name === segs[1]);
-    if (!item) { res.writeHead(404); return res.end(); }
-    // 直接删集合目录（资源管理器里删除集合文件夹）
-    if (segs.length === 2) {
-      const candidates = new Set();
-      collectKeys(item.tree, candidates);
-      m.items = (m.items || []).filter((b) => b !== item);
-      await saveManifest(group, m);
-      await appendUplog('item-remove', group, { kind: 'item', path: segs.join('/'), name: item.name });
-      const deleted = await recycle(candidates, item.name);
-      log(`[webdav] DELETE 集合 ${segs.join('/')}${deleted.length ? `（回收 ${deleted.length} 个对象）` : ''}`);
-      res.writeHead(204);
-      return res.end();
-    }
-    let parent = item.tree;
-    for (const s of segs.slice(2, -1)) {
-      parent = (parent.c || []).find((c) => c.t === 'd' && c.n === s);
-      if (!parent) { res.writeHead(404); return res.end(); }
-    }
-    const name = segs[segs.length - 1];
-    const idx = (parent.c || []).findIndex((c) => c.n === name);
-    if (idx < 0) { res.writeHead(404); return res.end(); }
-    // 摘除前记下 key：清单落盘后才能判断这个对象是否还被别处引用
-    const candidates = new Set();
-    // 删的是文件还是子目录，按节点类型判（segs 是 [资料库, 条目, …目录, 名字]，
-    // 用段数猜会差一层——条目下的直接子项段数是 3，既不是 2 也不是 4）
-    const removedNode = parent.c[idx];
-    collectKeys(removedNode, candidates);
-    parent.c.splice(idx, 1);
-    await saveManifest(group, m);
-    await appendUplog(removedNode.t === 'f' ? 'file-remove' : 'dir-remove', group, { path: segs.join('/'), name });
-    // 无引用则回收对象本体（与 console 删除同语义）
-    const deleted = await recycle(candidates, name);
-    log(`[webdav] DELETE ${segs.join('/')}${deleted.length ? `（回收 ${deleted.length} 个对象）` : ''}`);
-    res.writeHead(204);
-    res.end();
-  }
-
-  /** 删除后回收无引用对象；未注入 collectGarbage 时只记日志。 */
-  async function recycle(candidates, name) {
-    if (!collectGarbage) {
-      log('[webdav] 未注入 collectGarbage，跳过对象回收');
-      return [];
-    }
-    if (!candidates.size) {
-      log(`[webdav] 删除条目无 key（${name}），无需回收`);
-      return [];
-    }
-    try {
-      return await collectGarbage(candidates);
-    } catch (e) {
-      log(`[webdav] GC 失败：${e.message}`);
-      return [];
-    }
-  }
-
-  async function handleMove(req, res, segs) {
-    const dest = String(req.headers.destination || '');
-    if (!dest) { res.writeHead(400); return res.end('缺少 Destination 头'); }
-    let destPath = '';
-    try {
-      destPath = decodeURIComponent(new URL(dest, 'http://x').pathname);
-    } catch { res.writeHead(400); return res.end('Destination 不合法'); }
-    const prefix = '/webdav/';
-    if (!destPath.startsWith(prefix)) { res.writeHead(400); return res.end('只能移到 /webdav/ 下'); }
-    const toSegs = destPath.slice(prefix.length).split('/').filter(Boolean);
-    const group = safeGroup(segs[0]);
-    if (toSegs.length && safeGroup(toSegs[0]) !== group) { res.writeHead(409); return res.end('暂不支持跨分组移动'); }
-    const m = await loadManifest(group);
-
-    // 集合级 MOVE：/webdav/<分组>/<集合> → /webdav/<分组>/<新名> 即重命名整个集合
-    if (segs.length === 2) {
-      const item = (m.items || []).find((b) => b.name === segs[1]);
-      if (!item) { res.writeHead(404); return res.end('集合不存在'); }
-      if (toSegs.length !== 2) { res.writeHead(409); return res.end('集合只能在本分组内改名'); }
-      const newName = toSegs[1];
-      if (badSeg(newName)) { res.writeHead(400); return res.end('集合名不合法'); }
-      if ((m.items || []).some((b) => b.name === newName && b !== item)) { res.writeHead(405); return res.end('已有同名集合'); }
-      const oldName = item.name;
-      item.name = newName;
-      if (item.tree && item.tree.n === oldName) item.tree.n = newName;
-      // 阶段/类型/日期都由名字推导，改名后必须重算，否则站点按 stage 分组会挂在旧阶段下
-      item.section = sectionOf(newName);
-      item.type = typeOf(newName);
-      item.date = (/(\d{4}[.\-年]\d{1,2})/.exec(newName) || [, ''])[1];
-      await saveManifest(group, m);
-      await appendUplog('item-move', group, { kind: 'item', path: oldName, name: '', newName });
-      log(`[webdav] MOVE 集合 ${oldName} → ${newName}`);
-      res.writeHead(201);
-      return res.end();
-    }
-
-    if (toSegs.length < 3) { res.writeHead(409); return res.end('目标必须在集合内'); }
-    const locate = (s) => {
-      const b = (m.items || []).find((x) => x.name === s[1]);
-      if (!b) return null;
-      let parent = b.tree;
-      for (const seg of s.slice(2, -1)) {
-        parent = (parent.c || []).find((c) => c.t === 'd' && c.n === seg);
-        if (!parent) return null;
-      }
-      const name = s[s.length - 1];
-      const idx = (parent.c || []).findIndex((c) => c.n === name);
-      if (idx < 0) return null;
-      return { parent, idx, node: parent.c[idx] };
-    };
-    const src = locate(segs);
-    if (!src) { res.writeHead(404); return res.end('源条目不存在'); }
-    // 文件夹不能移进自己或自己的子目录：先摘除再挂回，挂回的部分不在树里，目录会凭空消失
-    if (src.node.t === 'd' && toSegs.length >= segs.length && toSegs.slice(0, segs.length).every((seg, i) => seg === segs[i])) {
-      res.writeHead(409); return res.end('文件夹不能移入自身或其子目录');
-    }
-    const dstBatch = (m.items || []).find((x) => x.name === toSegs[1]);
-    if (!dstBatch) { res.writeHead(409); return res.end('目标集合不存在'); }
-    let dstParent = dstBatch.tree;
-    for (const seg of toSegs.slice(2, -1)) {
-      dstParent = (dstParent.c || []).find((c) => c.t === 'd' && c.n === seg);
-      if (!dstParent) { res.writeHead(409); return res.end('目标目录不存在'); }
-    }
-    const newName = toSegs[toSegs.length - 1];
-    if ((dstParent.c || []).some((c) => c.n === newName)) { res.writeHead(405); return res.end('目标已存在同名条目'); }
-
-    src.parent.c.splice(src.idx, 1);
-    src.node.n = newName;
-    (dstParent.c = dstParent.c || []).push(src.node);
-    await saveManifest(group, m);
-    await appendUplog(src.node.t === 'f' ? 'file-move' : 'dir-move', group, {
-      source: segs.join('/'), destination: toSegs.join('/'), kind: src.node.t === 'f' ? 'file' : 'dir',
-    });
-    log(`[webdav] MOVE ${segs.join('/')} → ${toSegs.join('/')}`);
-    res.writeHead(201);
-    res.end();
-  }
-
   return async function webdavHandler(req, res) {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const segs = url.pathname.slice('/webdav'.length).split('/').filter(Boolean).map((s) => {
@@ -804,7 +405,10 @@ export function createWebdavHandler({
         DAV: '1,2',
         'MS-Author-Via': 'DAV',
         'MS-Author-Via-Lock': 'DAV',
-        Allow: 'OPTIONS,GET,HEAD,PUT,DELETE,MKCOL,MOVE,PROPFIND,PROPPATCH,LOCK,UNLOCK',
+        // 只声明真正支持的方法：以前把 PUT/DELETE/MKCOL/MOVE 也写进 Allow，
+        // 客户端探测后会以为可写，写的时候才收 403——「添加网络位置」向导
+        // 甚至会把盘挂成可写、之后每次保存都失败。声明与实际能力保持一致。
+        Allow: 'OPTIONS,GET,HEAD,PROPFIND,PROPPATCH,LOCK,UNLOCK',
         'Content-Length': '0',
       });
       return res.end();
@@ -812,14 +416,12 @@ export function createWebdavHandler({
     const role = identify(req);
     if (!role) {
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="tree2"' });
-      return res.end('需要口令：用户名任意，密码填管理员 / 顾客 / 访客口令之一');
+      return res.end('需要口令：用户名随意，密码填访客口令（TREE2_VISITOR_TOKEN）');
     }
     const method = req.method || 'GET';
-    if (!allows(role, method, segs)) {
+    if (!allows(role, method)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end(
-        role === 'visitor' ? '访客账号只读，不能修改资料库' : '顾客账号只能新建目录与上传文件，不能删除或移动',
-      );
+      return res.end('访客账号只读，不能修改资料库');
     }
     try {
       if (segs.some(badSeg)) { res.writeHead(400); return res.end('路径不合法'); }
@@ -829,12 +431,7 @@ export function createWebdavHandler({
         if (target.kind !== 'file') { res.writeHead(405); return res.end('目录不能直接 GET，用 PROPFIND'); }
         return await handleGet(req, res, target);
       }
-      if (req.method === 'PUT') return await handlePut(req, res, segs, role);
-      if (req.method === 'MKCOL') return await inQueue(() => handleMkcol(req, res, segs));
-      if (req.method === 'DELETE') return await inQueue(() => handleDelete(req, res, segs));
-      if (req.method === 'MOVE') return await inQueue(() => handleMove(req, res, segs));
-      // Windows 资源管理器写入前会尝试 LOCK：给一个「假锁」（不真正互斥，
-      // 但返回合法 token），否则它会降级成只读挂载或直接放弃。
+      // Windows 资源管理器写入前会尝试 LOCK：给一个「假锁」（不真正互斥，      // 但返回合法 token），否则它会降级成只读挂载或直接放弃。
       if (req.method === 'LOCK') {
         const token = `opaquelocktoken:${randomUUID()}`;
         const body = `<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>` +
@@ -853,7 +450,7 @@ export function createWebdavHandler({
         res.writeHead(207, { 'Content-Type': XML, 'Content-Length': Buffer.byteLength(body) });
         return res.end(body);
       }
-      res.writeHead(405, { Allow: 'OPTIONS,GET,HEAD,PUT,DELETE,MKCOL,MOVE,PROPFIND,PROPPATCH,LOCK,UNLOCK' });
+      res.writeHead(405, { Allow: 'OPTIONS,GET,HEAD,PROPFIND,PROPPATCH,LOCK,UNLOCK' });
       res.end('不支持的方法');
     } catch (e) {
       const status = e.status || 500;

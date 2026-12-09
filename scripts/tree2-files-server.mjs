@@ -2558,12 +2558,10 @@ async function serveStatic(req, res, pathname) {
 
 // ---------------------------------------------------------------- 主循环
 
-// WebDAV 网关实例（口令与主服务同一个 TREE2_TOKEN：用户名任意、密码填 token 即可）
+// WebDAV 网关实例（只读访客账号，见 tree2-webdav.mjs 头部说明）
 const webdav = createWebdavHandler({
   dataDir: cfg.data,
   objectsDir: OBJECTS,
-  uplogFile: UPLOG_FILE,
-  writeLibrary,    // WebDAV 的清单写操作进主服务串行队列，防并发互踩
   // ⚠️ WebDAV 只剩一个**只读**账号（2026-12-09 站主要求）。
   // 以前这里传 cfg.token + TREE2_WEBDAV_TOKEN + TREE2_CUSTOMER_TOKEN，于是
   //   · 主口令 = WebDAV 最高权限（读写删全开）
@@ -2572,12 +2570,11 @@ const webdav = createWebdavHandler({
   //   · 主口令（cfg.token）只给 HTTP API（机器人 / 网页管理台），不进 WebDAV
   //   · TREE2_WEBDAV_TOKEN / TREE2_CUSTOMER_TOKEN / *_ADMIN_USER / *_CUSTOMER_USER
   //     这些键代码里**不再读取**，留在 .env 里也没用
-  // 想恢复写权限请改代码传 token，别指望配置能开——这是有意的硬限制。
+  // WebDAV 的写路径（PUT/MKCOL/DELETE/MOVE）整段删除了，不复存在；
+  // 要改资料请走 /api/tree2/*（机器人用的就是它）。
   visitorToken: process.env.TREE2_VISITOR_TOKEN || '',
   // Basic 用户名可选配（不配则用户名随意，口令决定角色）
   visitorUser: process.env.TREE2_VISITOR_USER || '',
-  collectGarbage,   // 删除后回收无引用对象（全库引用检查）
-  ingestPush,       // 与主服务共用推送队列：WebDAV 上传也要通知群里
   // WebDAV 读缓存：客户端（RaiDrive 等虚拟盘）打开大 PDF 时会反复随机 Range 读，
   // 每次都回对象库开销太大，WPS 等到崩。缓存一份在本地盘，随机读就变成普通本地读。
   // 放在 store 旁边（与对象库同盘同权限），不污染 web 根；容量按 LRU 淘汰，
@@ -2585,8 +2582,6 @@ const webdav = createWebdavHandler({
   // 注意：测试用临时 store，缓存自然落到临时目录，不会在仓库里留垃圾。
   readCacheDir: cfg.webdavCacheMb > 0 ? path.join(cfg.store, 'webdav-cache') : '',
   readCacheBytes: cfg.webdavCacheMb * 1024 * 1024,
-  sectionOf,
-  typeOf: itemTypeOf,
   log: (m) => console.log(m),
 });
 
