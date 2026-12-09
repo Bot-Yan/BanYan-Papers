@@ -2564,21 +2564,17 @@ const webdav = createWebdavHandler({
   objectsDir: OBJECTS,
   uplogFile: UPLOG_FILE,
   writeLibrary,    // WebDAV 的清单写操作进主服务串行队列，防并发互踩
-  // ⚠️ WebDAV 不再接受主口令（2026-12-09 站主要求：WebDAV 只留只读账号）。
-  // 以前这里传 cfg.token + TREE2_WEBDAV_TOKEN + CUSTOMER_TOKEN，于是
+  // ⚠️ WebDAV 只剩一个**只读**账号（2026-12-09 站主要求）。
+  // 以前这里传 cfg.token + TREE2_WEBDAV_TOKEN + TREE2_CUSTOMER_TOKEN，于是
   //   · 主口令 = WebDAV 最高权限（读写删全开）
   //   · customer 口令 = 可上传
-  // 两者都是「只要知道口令就能改资料库」的隐患。现在只保留 visitor 只读。
-  // 主口令（cfg.token）仍然用于 HTTP API（机器人 / 网页管理台），只是不再进 WebDAV。
-  token: '',
-  webdavToken: '',
-  // 分级账号：visitor 只读（列出 + 下载）。customer 已按站主要求移除。
-  customerToken: '',
+  // 两者都是「只要知道口令就能改资料库」的隐患，现已全部移除：
+  //   · 主口令（cfg.token）只给 HTTP API（机器人 / 网页管理台），不进 WebDAV
+  //   · TREE2_WEBDAV_TOKEN / TREE2_CUSTOMER_TOKEN / *_ADMIN_USER / *_CUSTOMER_USER
+  //     这些键代码里**不再读取**，留在 .env 里也没用
+  // 想恢复写权限请改代码传 token，别指望配置能开——这是有意的硬限制。
   visitorToken: process.env.TREE2_VISITOR_TOKEN || '',
   // Basic 用户名可选配（不配则用户名随意，口令决定角色）
-  adminUser: process.env.TREE2_ADMIN_USER || '',
-  webdavUser: process.env.TREE2_WEBDAV_USER || '',
-  customerUser: process.env.TREE2_CUSTOMER_USER || '',
   visitorUser: process.env.TREE2_VISITOR_USER || '',
   collectGarbage,   // 删除后回收无引用对象（全库引用检查）
   ingestPush,       // 与主服务共用推送队列：WebDAV 上传也要通知群里

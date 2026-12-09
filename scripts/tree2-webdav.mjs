@@ -8,15 +8,18 @@
  *   /webdav/2027/<集合>/<子目录>/…   → 递归
  *
  * 读：GET 文件 → 对象库流式返回（支持 Range）；PROPFIND → 目录与属性
- * 写：PUT 新文件 → 落对象库 + 写清单 + uplog（本地 pan-sync 会跟着取回）
- *     MKCOL 建目录 / DELETE 下架（移出清单，对象保留，与 console 下架同语义）
- *     MOVE 同集合内移动/改名
  *
- * 鉴权：Basic 密码填以下任一口令（也接受 Bearer）；用户名默认随意，
- *   可用 TREE2_ADMIN_USER / TREE2_WEBDAV_USER / TREE2_CUSTOMER_USER /
- *   TREE2_VISITOR_USER 按角色指定（配了就必须一致）：
- *   - token      主服务 TREE2_TOKEN（console/backend/bot 用的那个）
- *   - webbavToken WebDAV 专用口令（TREE2_WEBDAV_TOKEN），便于单独轮换
+ * ⚠️ 只读（2026-12-09 站主要求）：WebDAV 现在只提供浏览与下载。
+ *   PUT / MKCOL / DELETE / MOVE / PROPPATCH 一律 403。
+ *   改资料请走网页管理台、eea-bot 的 /状态 命令，或直接调 /api/tree2/*。
+ *
+ *   下面提到的写路径实现（PUT/MKCOL/DELETE/MOVE 分支、入库推送、对象回收）
+ *   **仍保留在代码里**，只是 `allows()` 不再放行，所以永远走不到。
+ *   保留它们是为了将来若恢复写能力，只改 `allows()` 一处即可。
+ *
+ * 鉴权：只剩**一个只读账号**。Basic 密码填 TREE2_VISITOR_TOKEN（也接受 Bearer）；
+ *   用户名默认随意，可用 TREE2_VISITOR_USER 指定（配了就必须一致）。
+ *   主口令 TREE2_TOKEN / TREE2_WEBDAV_TOKEN / TREE2_CUSTOMER_TOKEN 都**不再接受**。
  */
 import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
@@ -76,14 +79,12 @@ export function createWebdavHandler({
   uplogFile,      // uplog.json
   writeLibrary,   // 可选：主服务的串行写队列。WebDAV 的清单读-改-写进同一把锁，
                   // 否则并发 PUT 会互相覆盖（实测两个并发 PUT 常常只剩一个条目）
-  token,          // 主服务口令；空则不加鉴权（仅本机）
-  webdavToken,    // WebDAV 专用口令（可与主口令并行有效）
-  customerToken,  // 顾客口令：只能新建集合目录与上传，不能删改
-  visitorToken,   // 访客口令：只读（列出 + 下载）
-  adminUser,      // 可选：Basic 用户名需匹配（TREE2_ADMIN_USER，不配则用户名随意）
-  webdavUser,     // 可选：同上（TREE2_WEBDAV_USER）
-  customerUser,   // 可选：同上（TREE2_CUSTOMER_USER）
-  visitorUser,    // 可选：同上（TREE2_VISITOR_USER）
+  // ⚠️ 2026-12-09 站主要求：WebDAV 只保留一个**只读**账号。
+  // 这里不再有 token / webdavToken / customerToken —— 也就是说**没有任何
+  // 配置能让 WebDAV 写**，想恢复写权限必须改代码，这是有意的硬限制。
+  // 主口令（TREE2_TOKEN）只给 HTTP API 用。
+  visitorToken,   // 访客口令：只读（列出 + 下载）；这是唯一能连 WebDAV 的凭据
+  visitorUser,    // 可选：Basic 用户名需匹配（TREE2_VISITOR_USER，不配则用户名随意）
   collectGarbage, // 可选：删除后回收无引用对象（由主服务注入，做全库引用检查）
   ingestPush,     // 可选：入库推送队列（主服务注入），WebDAV 上传后也要通知
   readCacheDir,   // 可选：WebDAV 读缓存目录。设了才启用「本地读缓存」（见下）
@@ -198,15 +199,11 @@ export function createWebdavHandler({
     return diff === 0;
   };
 
-  // 三级账号：
-  //   admin    主口令 / WebDAV 专用口令 —— 读写全部
-  //   customer 只能新建集合目录与上传文件，不能删除、移动、改名
-  //   visitor  只读：列出与下载
-  // 主口令与 WebDAV 专用口令并行有效，console/backend/bot 继续用主口令。
-  const adminTokens = [token, webdavToken].filter((value) => typeof value === 'string' && value.length > 0);
-  const customerTokens = [customerToken].filter((value) => typeof value === 'string' && value.length > 0);
+  // 只有一个只读账号（2026-12-09 站主要求）：
+  //   visitor  列出与下载；写方法一律 403
+  // 主口令 / WebDAV 专用口令 / customer 口令都已移除，不再有任何 admin 身份。
   const visitorTokens = [visitorToken].filter((value) => typeof value === 'string' && value.length > 0);
-  const anyCredential = adminTokens.length + customerTokens.length + visitorTokens.length > 0;
+  const anyCredential = visitorTokens.length > 0;
 
   function matchAny(list, value) {
     return list.some((expected) => same(value, expected));
@@ -221,20 +218,16 @@ export function createWebdavHandler({
    * 可**万一 visitor 口令也被清空/打错**，整个 WebDAV 会静默变成读写全开，
    * 也就是「本想关权限，结果开了权限」。
    *
-   * 所以改成：未配口令时默认**当成只读访客**（fail-closed），
-   * 真要全放开必须显式设 TREE2_WEBDAV_OPEN=1（只应在本地开发用）。
+   * 所以改成：未配口令时默认**当成只读访客**（fail-closed）。
    */
-  const OPEN_WHEN_NO_CREDENTIAL = /^(1|true|yes)$/i.test(String(process.env.TREE2_WEBDAV_OPEN || ''));
   if (!anyCredential) {
-    console.warn(OPEN_WHEN_NO_CREDENTIAL
-      ? '[webdav] ⚠️ 未配置任何口令且 TREE2_WEBDAV_OPEN=1：读写全开（仅限开发环境！）'
-      : '[webdav] 未配置任何口令：按只读访客处理（fail-closed）。要全开放请显式设 TREE2_WEBDAV_OPEN=1');
+    console.warn('[webdav] 未配置 TREE2_VISITOR_TOKEN：按只读访客处理（fail-closed），写操作一律 403');
   }
 
-  /** 解析请求身份：'admin' | 'customer' | 'visitor' | null */
+  /** 解析请求身份：'visitor' | null（已没有 admin / customer 身份） */
   function identify(req) {
-    // 未配口令：默认降级为只读访客，而不是放开成 admin（见上面注释）
-    if (!anyCredential) return OPEN_WHEN_NO_CREDENTIAL ? 'admin' : 'visitor';
+    // 未配口令：降级为只读访客，而不是放开成 admin（见上面注释）
+    if (!anyCredential) return 'visitor';
     const h = req.headers.authorization || '';
     let secret = '';
     let user = '';
@@ -250,11 +243,9 @@ export function createWebdavHandler({
       } catch { return null; }
     }
     if (!secret) return null;
-    // 口令决定角色。Basic 的用户名可选配（TREE2_*_USER）：配了就要求一致，
+    // 口令决定身份。Basic 的用户名可选配（TREE2_VISITOR_USER）：配了就要求一致，
     // 没配则用户名随意（部分客户端只认固定用户）；Bearer 不带用户名，不受影响。
     const userOk = (want) => !want || !viaBasic || same(user, want);
-    if (matchAny(adminTokens, secret) && userOk(adminUser)) return 'admin';
-    if (matchAny(customerTokens, secret) && userOk(customerUser)) return 'customer';
     if (matchAny(visitorTokens, secret) && userOk(visitorUser)) return 'visitor';
     return null;
   }
@@ -271,16 +262,16 @@ export function createWebdavHandler({
    * segs 是 /webdav/ 之后的路径段（如 ['2027', '集合', '子目录', 'a.pdf']）。
    * customer 额外限制：不能新建集合（MKCOL 至少要到第 3 段，即集合内的目录）。
    */
-  function allows(role, method, segs = []) {
-    if (role === 'admin') return true;
-    if (role === 'visitor') return READ_METHODS.has(method);
-    if (role === 'customer') {
-      if (READ_METHODS.has(method)) return true;
-      if (method === 'MKCOL') return segs.length >= 3; // 集合内建目录；新建集合需管理员
-      if (method === 'PUT') return segs.length >= 3;   // 文件必须落在集合内
-      return false;
-    }
-    return false;
+  /**
+   * 这个角色能否用这个方法操作该路径。
+   * segs 是 /webdav/ 之后的路径段（如 ['2027', '集合', '子目录', 'a.pdf']）。
+   *
+   * 2026-12-09：只剩 visitor 一个身份，只给读方法。
+   * admin / customer 分支已删除——WebDAV 上不存在写权限了。
+   */
+  function allows(role, method) {
+    if (role !== 'visitor') return false;
+    return READ_METHODS.has(method);
   }
 
   const ISO = (d) => new Date(d || Date.now()).toISOString();
