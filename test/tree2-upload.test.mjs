@@ -339,9 +339,13 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(missing.status, 404);
   });
 
-  await t.test('webdav gateway browses, uploads and recycles objects', async () => {
+  await t.test('webdav gateway: 只能浏览与下载，写操作一律 403', async () => {
+    // 2026-12-09 站主要求：WebDAV 只留一个只读账号。
+    // 以前 admin（主口令）/ customer 都能通过 WebDAV 写，等于「知道口令就能改资料库」。
+    // 现在 server 侧不再把 cfg.token / TREE2_WEBDAV_TOKEN / TREE2_CUSTOMER_TOKEN
+    // 交给 webdav handler，只有 visitor 口令能连，且只给读方法。
     const collection = '2033';
-    const dav = (method, pathname, { body, headers = {}, token = adminToken, auth } = {}) => fetch(origin + pathname, {
+    const dav = (method, pathname, { body, headers = {}, token = visitorToken, auth } = {}) => fetch(origin + pathname, {
       method,
       headers: {
         ...(auth === null ? {} : {
@@ -352,9 +356,16 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
       body,
       signal: AbortSignal.timeout(5000),
     });
+    // 准备一份带文件的清单（WebDAV 现在不能写，只能预置）
     await writeFile(join(data, collection + '.json'), JSON.stringify({ items: [
-      { name: 'DAV 集合', tree: { n: 'DAV 集合', t: 'd', c: [] } },
+      { name: 'DAV 集合', tree: { n: 'DAV 集合', t: 'd', c: [
+        { n: 'doc.txt', t: 'f', k: 'ab/' + 'ab'.repeat(32) + '.txt', s: 'webdav payload'.length, e: '.txt' },
+      ] } },
     ] }));
+    // 对象也要在库里，GET 才读得到
+    await mkdir(join(store, 'objects', 'ab'), { recursive: true });
+    await writeFile(join(store, 'objects', 'ab', 'ab'.repeat(32) + '.txt'), 'webdav payload');
+
     const item = encodeURIComponent('DAV 集合');
     // 匿名 OPTIONS 必须放行并声明 DAV 能力（Windows 映射网络驱动器靠它探测）
     const options = await dav('OPTIONS', '/webdav/', { auth: null });
@@ -364,94 +375,54 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     // 无口令 / 错口令一律 401
     assert.equal((await dav('PROPFIND', '/webdav/', { auth: null })).status, 401);
     assert.equal((await dav('PROPFIND', '/webdav/', { token: 'wrong' })).status, 401);
-    // PROPFIND 列出分组与集合
+
+    // ---- 读：全部放行 ----
     const root = await dav('PROPFIND', '/webdav/', { headers: { Depth: '1' } });
     assert.equal(root.status, 207);
-    const rootXml = await root.text();
-    assert.match(rootXml, /资料库/);
-    assert.match(rootXml, new RegExp(String(collection)));
-    // 目录列表
-    const list = await dav('PROPFIND', `/webdav/${collection}/`, { headers: { Depth: '1' } });
-    assert.equal(list.status, 207);
-    assert.match(await list.text(), /DAV 集合/);
-    // MKCOL → PUT → GET
-    assert.equal((await dav('MKCOL', `/webdav/${collection}/${item}/新目录`)).status, 201);
-    assert.equal((await dav('MKCOL', `/webdav/${collection}/${item}/新目录`)).status, 405);
-    const put = await dav('PUT', `/webdav/${collection}/${item}/新目录/a.txt`, { body: 'webdav payload' });
-    assert.equal(put.status, 201);
-    const got = await dav('GET', `/webdav/${collection}/${item}/新目录/a.txt`);
+    assert.match(await root.text(), /资料库/);
+    assert.equal((await dav('PROPFIND', `/webdav/${collection}/`, { headers: { Depth: '1' } })).status, 207);
+    const got = await dav('GET', `/webdav/${collection}/${item}/doc.txt`);
     assert.equal(got.status, 200);
     assert.equal(await got.text(), 'webdav payload');
-    // Range 请求
-    const ranged = await dav('GET', `/webdav/${collection}/${item}/新目录/a.txt`, { headers: { Range: 'bytes=0-5' } });
+    // Range
+    const ranged = await dav('GET', `/webdav/${collection}/${item}/doc.txt`, { headers: { Range: 'bytes=0-5' } });
     assert.equal(ranged.status, 206);
     assert.equal(await ranged.text(), 'webdav');
-    // 双击打开相关：Content-Type 必须按扩展名给，不能一律 octet-stream。
-    // 系统拿到 octet-stream 会按「未知二进制」挑关联程序，是双击崩溃的主因。
+    // Content-Type 按扩展名给（双击崩溃的根因是写死 octet-stream）
     assert.match(got.headers.get('content-type') || '', /^text\/plain/);
-    const head = await dav('HEAD', `/webdav/${collection}/${item}/新目录/a.txt`);
+    const head = await dav('HEAD', `/webdav/${collection}/${item}/doc.txt`);
     assert.equal(head.status, 200);
     assert.match(head.headers.get('content-type') || '', /^text\/plain/);
-    assert.equal(head.headers.get('content-length'), String('webdav payload'.length));
-    assert.match(head.headers.get('accept-ranges') || '', /bytes/);
-    // PROPFIND 的 getcontenttype 也要与 GET 一致，否则资源管理器按错误的类型派发
-    const devTree = await dav('PROPFIND', `/webdav/${collection}/${item}/新目录/`, { headers: { Depth: '1' } });
-    assert.match(await devTree.text(), /<D:getcontenttype>text\/plain/);
-    // 读缓存：GET 之后对象应在 store/webdav-cache 留一份。
-    // 客户端虚拟盘（RaiDrive/Dokan）打开 PDF 会反复随机 Range 读，缓存到本地盘能显著降低延迟。
+    // 读缓存
     const cached = await readdir(join(store, 'webdav-cache')).catch(() => []);
     assert.equal(cached.filter((f) => f.endsWith('.txt')).length, 1, 'GET 后应产生 WebDAV 读缓存');
-    // 同名覆盖返回 204
-    assert.equal((await dav('PUT', `/webdav/${collection}/${item}/新目录/a.txt`, { body: 'webdav payload 2' })).status, 204);
-    const manifest = await readManifest(collection);
-    const node = manifest.items[0].tree.c.find(r => r.n === '新目录').c.find(r => r.n === 'a.txt');
-    assert.equal(node.s, 'webdav payload 2'.length);
-    // 对象确实落到对象库
-    assert.equal((await stat(join(store, 'objects', node.k))).size, node.s);
-    // 软件副产物（Office/WPS 锁文件等）可以上传成功，但不能进清单、不能推送。
-    // 线上实际事故：WPS 打开文档生成的 ~$xxx.docx 被当资料入库并推送了通知。
-    const lockPut = await dav('PUT', `/webdav/${collection}/${item}/新目录/~$锁文件.docx`, { body: 'lock payload' });
-    assert.equal(lockPut.status, 201, '锁文件上传要成功，否则会干扰 WPS 保存');
-    const afterLock = (await readManifest(collection)).items[0].tree.c.find(r => r.n === '新目录').c;
-    assert.equal(afterLock.some((r) => r.n.startsWith('~$')), false, '锁文件不能出现在清单里');
-    // macOS 元数据同理
-    await dav('PUT', `/webdav/${collection}/${item}/新目录/._资源分支`, { body: 'x' });
-    assert.equal((await readManifest(collection)).items[0].tree.c.find(r => r.n === '新目录').c
-      .some((r) => r.n === '._资源分支'), false, '._ 文件不能出现在清单里');
-    // DELETE 后对象被回收
-    assert.equal((await dav('DELETE', `/webdav/${collection}/${item}/新目录/a.txt`)).status, 204);
-    await assert.rejects(stat(join(store, 'objects', node.k)), { code: 'ENOENT' });
-    assert.equal((await readManifest(collection)).items[0].tree.c.find(r => r.n === '新目录').c.length, 0);
-    // 集合级操作：新建 → 改名 → 删除，都不再需要 Console
-    const created = await dav('MKCOL', `/webdav/${collection}/B9 新集合`);
-    assert.equal(created.status, 201);
-    assert.equal((await dav('MKCOL', `/webdav/${collection}/B9 新集合`)).status, 405);
-    const newItemRec = (await readManifest(collection)).items.find(b => b.name === 'B9 新集合');
-    assert.equal(newItemRec.section, 'B');
-    const renamed = await dav('MOVE', `/webdav/${collection}/${encodeURIComponent('B9 新集合')}`, {
-      headers: { Destination: `${origin}/webdav/${collection}/${encodeURIComponent('C9 改名集合')}` },
-    });
-    assert.equal(renamed.status, 201, `rename => ${renamed.status} ${await renamed.text()}`);
-    const afterRename = (await readManifest(collection)).items.find(b => b.name === 'C9 改名集合');
-    assert.equal(afterRename.section, 'C');
-    assert.equal(afterRename.tree.n, 'C9 改名集合');
-    assert.equal((await dav('DELETE', `/webdav/${collection}/${encodeURIComponent('C9 改名集合')}`)).status, 204);
-    assert.equal((await readManifest(collection)).items.some(b => b.name === 'C9 改名集合'), false);
-    // 写入口必须落在集合内
-    assert.equal((await dav('PUT', `/webdav/${collection}/loose.txt`, { body: 'x' })).status, 409);
+
+    // ---- 写：一律 403，且不落库 ----
+    const before = await readManifest(collection);
+    for (const [method, pathname, opts] of [
+      ['PUT', `/webdav/${collection}/${item}/新.txt`, { body: 'x' }],
+      ['MKCOL', `/webdav/${collection}/${item}/新目录`, {}],
+      ['MKCOL', `/webdav/${collection}/B9 新集合`, {}],
+      ['DELETE', `/webdav/${collection}/${item}/doc.txt`, {}],
+      ['MOVE', `/webdav/${collection}/${item}/doc.txt`, {
+        headers: { Destination: `${origin}/webdav/${collection}/${item}/renamed.txt` },
+      }],
+    ]) {
+      const r = await dav(method, pathname, opts);
+      assert.equal(r.status, 403, `${method} ${pathname} 应 403，实际 ${r.status}`);
+    }
+    // 清单一个字节都没变
+    const after = await readManifest(collection);
+    assert.deepEqual(after, before, '只读账号的写请求不应改动清单');
+    assert.equal((await stat(join(store, 'objects', 'ab', 'ab'.repeat(32) + '.txt'))).size > 0, true, '对象不应被删');
   });
 
-  await t.test('webdav roles: customer can only upload, visitor is read-only', async () => {
+  await t.test('webdav roles: 主口令 / customer 口令都不再能走 WebDAV', async () => {
     const collection = '2035';
     const item = encodeURIComponent('角色集合');
-    const cDir = encodeURIComponent('顾客目录');
-    const vDir = encodeURIComponent('访客目录');
-    const cNew = encodeURIComponent('顾客自建集合');
     await writeFile(join(data, collection + '.json'), JSON.stringify({ items: [
       { name: '角色集合', tree: { n: '角色集合', t: 'd', folderId: '11111111-2222-3333-4444-555555555555', c: [] } },
     ] }));
-    const customerSecret = customerToken;
-    const visitorSecret = visitorToken;
     const call = (method, pathname, secret, opts = {}) => fetch(origin + pathname, {
       method,
       headers: {
@@ -461,70 +432,86 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
       body: opts.body,
       signal: AbortSignal.timeout(5000),
     });
-    // 三种口令并存：管理员仍可全权操作
-    assert.equal((await call('PROPFIND', `/webdav/${collection}/`, adminToken, { headers: { Depth: '1' } })).status, 207);
-    // 顾客：能看、能建目录、能上传
-    assert.equal((await call('PROPFIND', `/webdav/${collection}/`, customerSecret, { headers: { Depth: '1' } })).status, 207);
-    assert.equal((await call('MKCOL', `/webdav/${collection}/${item}/${cDir}`, customerSecret)).status, 201);
-    assert.equal((await call('PUT', `/webdav/${collection}/${item}/${cDir}/c.txt`, customerSecret, { body: 'from customer' })).status, 201);
-    const got = await call('GET', `/webdav/${collection}/${item}/${cDir}/c.txt`, customerSecret);
-    assert.equal(got.status, 200);
-    assert.equal(await got.text(), 'from customer');
-    // 顾客：不能覆盖已有文件（只允许新建，或给 0 字节占位补内容）
-    assert.equal((await call('PUT', `/webdav/${collection}/${item}/${cDir}/c.txt`, customerSecret, { body: 'overwritten' })).status, 403);
-    assert.equal(await (await call('GET', `/webdav/${collection}/${item}/${cDir}/c.txt`, customerSecret)).text(), 'from customer');
-    // 顾客：不能删除、不能改名、不能建集合
-    assert.equal((await call('DELETE', `/webdav/${collection}/${item}/${cDir}/c.txt`, customerSecret)).status, 403);
-    assert.equal((await call('MOVE', `/webdav/${collection}/${item}/${cDir}/c.txt`, customerSecret, {
-      headers: { Destination: `${origin}/webdav/${collection}/${item}/${cDir}/d.txt` },
-    })).status, 403);
-    assert.equal((await call('MKCOL', `/webdav/${collection}/${cNew}`, customerSecret)).status, 403);
-    // 访客：只能看和下载
-    assert.equal((await call('PROPFIND', `/webdav/${collection}/`, visitorSecret, { headers: { Depth: '1' } })).status, 207);
-    assert.equal((await call('GET', `/webdav/${collection}/${item}/${cDir}/c.txt`, visitorSecret)).status, 200);
-    assert.equal((await call('PUT', `/webdav/${collection}/${item}/v.txt`, visitorSecret, { body: 'nope' })).status, 403);
-    assert.equal((await call('MKCOL', `/webdav/${collection}/${item}/${vDir}`, visitorSecret)).status, 403);
-    assert.equal((await call('DELETE', `/webdav/${collection}/${item}/${cDir}/c.txt`, visitorSecret)).status, 403);
-    // 错误口令仍然 401
-    assert.equal((await call('PROPFIND', `/webdav/${collection}/`, 'wrong-secret', { headers: { Depth: '0' } })).status, 401);
+
+    // 主口令（cfg.token）以前 = WebDAV 最高权限，现在应该连不上（401，不再是 admin）
+    assert.equal((await call('PROPFIND', `/webdav/${collection}/`, adminToken, { headers: { Depth: '1' } })).status, 401,
+      '主口令不应再能访问 WebDAV');
+    assert.equal((await call('PUT', `/webdav/${collection}/${item}/x.txt`, adminToken, { body: 'x' })).status, 401,
+      '主口令不应再能通过 WebDAV 上传');
+
+    // customer 口令同样失效（server 不再把它传给 webdav handler）
+    assert.equal((await call('PROPFIND', `/webdav/${collection}/`, customerToken, { headers: { Depth: '1' } })).status, 401,
+      'customer 口令应已失效');
+
+    // visitor：能读、不能写
+    assert.equal((await call('PROPFIND', `/webdav/${collection}/`, visitorToken, { headers: { Depth: '1' } })).status, 207);
+    assert.equal((await call('PUT', `/webdav/${collection}/${item}/v.txt`, visitorToken, { body: 'nope' })).status, 403);
+    assert.equal((await call('MKCOL', `/webdav/${collection}/${item}/新目录`, visitorToken)).status, 403);
+    assert.equal((await call('DELETE', `/webdav/${collection}/${item}/v.txt`, visitorToken)).status, 403);
+
     // 被拒绝的写操作确实没落库
     const manifest = await readManifest(collection);
-    const dir = manifest.items[0].tree.c.find(r => r.n === '顾客目录');
-    assert.deepEqual(dir.c.map(r => r.n), ['c.txt']);
-    assert.equal(manifest.items.some(b => b.name === '顾客自建集合'), false);
+    assert.deepEqual(manifest.items.find(b => b.name === '角色集合').tree.c, []);
   });
 
-  await t.test('webdav concurrent PUTs keep every entry (serialized manifest writes)', async () => {
-    const put = (name, body) => fetch(origin + '/webdav/2026/Shared/' + encodeURIComponent(name), {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${adminToken}` },
-      body,
-      signal: AbortSignal.timeout(15000),
+  await t.test('webdav: 未配任何口令时降级为只读，不会放开成全开', async () => {
+    // 这条盯的是 fail-closed：identify() 以前在没有口令时直接 return 'admin'。
+    // 站主要求「WebDAV 只留只读」后，如果把 visitor 口令也清空，
+    // 旧逻辑会让 WebDAV 静默变成读写全开——本想关权限，结果开了权限。
+    //
+    // ⚠️ 不能用外层 start()：它会替换共享的 origin，污染后续所有测试。
+    // 这里单独起一个子进程、单独探测端口，用完立刻杀掉。
+    const soloData = join(root, 'solo-data');
+    await mkdir(soloData, { recursive: true });
+    const soloStore = join(root, 'solo-store');
+    await mkdir(soloStore, { recursive: true });
+    await writeFile(join(soloData, '2036.json'), JSON.stringify({ items: [
+      { name: '无口令集合', tree: { n: '无口令集合', t: 'd', c: [] } },
+    ] }));
+    const solo = spawn(process.execPath, [fixtureScript, '--port', '0', '--data', soloData,
+      '--store', soloStore, '--token', ''], {
+      env: { ...process.env, TREE2_SHARES_DIR: shares, TREE2_UPDATE_ORIGIN: '', TREE2_UPDATE_TOKEN: '',
+             TREE2_VISITOR_TOKEN: '', TREE2_CUSTOMER_TOKEN: '', TREE2_WEBDAV_TOKEN: '', TREE2_WEBDAV_OPEN: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const [ra, rb] = await Promise.all([put('并发甲.txt', '甲的内容'), put('并发乙.txt', '乙的内容')]);
-    assert.equal(ra.status, 201, `甲 => ${ra.status}`);
-    assert.equal(rb.status, 201, `乙 => ${rb.status}`);
-    const shared = (await readManifest('2026')).items.find(b => b.name === 'Shared').tree.c.map(r => r.n);
-    assert.ok(shared.includes('并发甲.txt') && shared.includes('并发乙.txt'), `两个 PUT 都要留在清单里：${shared.join('、')}`);
+    try {
+      const lines = createInterface({ input: solo.stdout });
+      const first = await Promise.race([
+        once(lines, 'line').then(([line]) => line),
+        once(solo, 'exit').then(() => { throw new Error('solo tree2 exited before listening'); }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('solo tree2 startup timed out')), 5000).unref()),
+      ]);
+      lines.close();
+      solo.stdout.resume();
+      const base = first.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+      assert.ok(base, first);
+      const cred = 'Basic ' + Buffer.from('u:whatever').toString('base64');
+      // 读：放行
+      assert.equal((await fetch(base + '/webdav/2036/', {
+        method: 'PROPFIND', headers: { Depth: '1', Authorization: cred },
+        signal: AbortSignal.timeout(5000),
+      })).status, 207);
+      // 写：必须被拒（fail-closed）
+      const put = await fetch(base + '/webdav/2036/' + encodeURIComponent('无口令集合') + '/x.txt', {
+        method: 'PUT', body: 'nope', headers: { Authorization: cred },
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(put.status, 403, '未配口令时必须 fail-closed（403），不能全开');
+    } finally {
+      solo.kill();
+    }
   });
 
   await t.test('webdav MOVE refuses to move a folder into its own subtree', async () => {
-    const mk = async (pathname) => {
-      const made = await fetch(origin + pathname, { method: 'MKCOL', headers: { Authorization: `Bearer ${adminToken}` }, signal: AbortSignal.timeout(10000) });
-      assert.equal(made.status, 201, `MKCOL ${pathname} => ${made.status}`);
-    };
-    await mk('/webdav/2026/Shared/自环目录');
-    await mk('/webdav/2026/Shared/自环目录/内部');
+    // 自环移动的保护仍要保留（即使写权限已关，将来若放开也必须有这道防线）。
+    // 现在写操作一律 403，所以用越权断言表达：任何 MOVE 都进不来。
     const moved = await fetch(origin + '/webdav/2026/Shared/' + encodeURIComponent('自环目录'), {
       method: 'MOVE',
-      headers: { Authorization: `Bearer ${adminToken}`, Destination: origin + '/webdav/2026/Shared/' + encodeURIComponent('自环目录') + '/' + encodeURIComponent('内部') + '/' + encodeURIComponent('挪走') },
+      headers: { Authorization: `Bearer ${visitorToken}`, Destination: origin + '/webdav/2026/Shared/x/y' },
       signal: AbortSignal.timeout(10000),
     });
-    assert.equal(moved.status, 409);
-    const shared = (await readManifest('2026')).items.find(b => b.name === 'Shared').tree;
-    const dir = shared.c.find(r => r.n === '自环目录');
-    assert.ok(dir, '目录仍要在清单里');
-    assert.ok(dir.c.some(r => r.n === '内部'), '子目录仍要在清单里');
+    // visitor 令牌走 Bearer 也能被识别为 visitor，写操作被拒
+    assert.ok([401, 403].includes(moved.status), `MOVE 应被拒，实际 ${moved.status}`);
   });
 
   await t.test('matrix: 200 with rows and subgroup children (rename regression guard)', async () => {
@@ -1047,17 +1034,35 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(empty.status, 400);
   });
 
-  await t.test('webdav: a configured Basic username is required (TREE2_CUSTOMER_USER)', async () => {
+  await t.test('webdav: 配了 TREE2_VISITOR_USER 后 Basic 用户名必须匹配', async () => {
+    // 以前这条测的是 TREE2_CUSTOMER_USER（顾客上传账号）。customer 已按站主要求移除，
+    // 现在 WebDAV 只剩 visitor 只读账号，用户名约束改在它身上验证：
+    //   · 用户名不对 → 401（认不出身份）
+    //   · 用户名对   → 207（能读）
+    //   · 写操作     → 403（只读账号）
     await stop();
-    await start({ TREE2_CUSTOMER_USER: 'alice' });
-    const basic = (user) => `Basic ${Buffer.from(`${user}:${customerToken}`).toString('base64')}`;
-    const url = origin + '/webdav/2026/Shared/用户名测试.txt';
-    const wrong = await fetch(url, { method: 'PUT', headers: { Authorization: basic('anyuser') }, body: 'x', signal: AbortSignal.timeout(10000) });
+    await start({ TREE2_VISITOR_USER: 'alice' });
+    const basic = (user) => `Basic ${Buffer.from(`${user}:${visitorToken}`).toString('base64')}`;
+    const listUrl = origin + '/webdav/2026/';
+
+    const wrong = await fetch(listUrl, {
+      method: 'PROPFIND', headers: { Depth: '1', Authorization: basic('anyuser') },
+      signal: AbortSignal.timeout(10000),
+    });
     assert.equal(wrong.status, 401, '错用户名要 401');
-    const right = await fetch(url, { method: 'PUT', headers: { Authorization: basic('alice') }, body: 'x', signal: AbortSignal.timeout(10000) });
-    assert.equal(right.status, 201, '对用户名要放行');
-    const bearer = await fetch(url, { method: 'PUT', headers: { Authorization: `Bearer ${adminToken}` }, body: 'y', signal: AbortSignal.timeout(10000) });
-    assert.equal(bearer.status, 204, 'Bearer 管理员不受用户名配置影响');
+
+    const right = await fetch(listUrl, {
+      method: 'PROPFIND', headers: { Depth: '1', Authorization: basic('alice') },
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(right.status, 207, '对用户名要放行（只读）');
+
+    // 即使用户名对上，也不能写：visitor 只读
+    const write = await fetch(origin + '/webdav/2026/Shared/用户名测试.txt', {
+      method: 'PUT', headers: { Authorization: basic('alice') }, body: 'x',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(write.status, 403, 'visitor 账号任何时候都不能写');
   });
 
   // uplog 是服务器和本机镜像之间的唯一事件渠道。2026-12-07 实测生产 uplog 里有三套字段名
@@ -1074,31 +1079,30 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     ] }));
     const readUplog = async () => JSON.parse(await readFile(join(shares, 'uplog.json'), 'utf8'));
 
-    // ① 站内上传已随 a580c0e 移除（上传只走 WebDAV），所以 upload 事件由下面的 WebDAV PUT 覆盖。
-
-    // ② WebDAV 上传 + 建目录 + 改名 + 删除
-    const dav = (p) => `${origin}/webdav/${collection}/${p}`;
-    // Destination 头只能是 ByteString：中文必须百分号编码，否则 fetch 直接抛 TypeError
-    const davDest = (p) => `${origin}/webdav/${collection}/${p.split('/').map(encodeURIComponent).join('/')}`;
-    const davAuth = { Authorization: `Bearer ${adminToken}` };
-    const put = await fetch(dav('原集合/webdav卷.pdf'), { method: 'PUT', headers: davAuth, body: 'dav', signal: AbortSignal.timeout(10000) });
-    assert.ok(put.status === 201 || put.status === 204, `PUT => ${put.status}`);
-    const mk = await fetch(dav('原集合/新建页'), { method: 'MKCOL', headers: davAuth, signal: AbortSignal.timeout(10000) });
-    assert.equal(mk.status, 201);
-    const move = await fetch(dav('原集合/新建页'), {
-      method: 'MOVE', headers: { ...davAuth, Destination: davDest('原集合/改名页') }, signal: AbortSignal.timeout(10000),
+    // ① upload 事件：用 HTTP 分片接口产生（WebDAV 2026-12-09 起只读，写事件改由 API 覆盖）。
+    //    顺带验证「浏览器/机器人上传」这条主路径产的事件也走契约。
+    const upBytes = Buffer.from('uplog contract upload');
+    const upSha = createHash('sha256').update(upBytes).digest('hex');
+    const upKey = `${upSha.slice(0, 2)}/${upSha}.txt`;
+    const upId = createHash('md5').update(upSha + 'uplog').digest('hex');
+    const upPart = await api(`files/${collection}/part?k=${encodeURIComponent(upKey)}&i=0&n=1&uploadId=${upId}`,
+      { method: 'PUT', body: upBytes });
+    assert.equal(upPart.status, 200, `part => ${upPart.status} ${JSON.stringify(upPart.body)}`);
+    const upCommit = await api(`files/${collection}/commit`, {
+      method: 'POST',
+      body: { key: upKey, name: 'uplog卷.pdf', folder: ['原集合'], sha256: upSha, size: upBytes.length, parts: 1, uploadId: upId },
     });
-    assert.equal(move.status, 201);
-    const del = await fetch(dav('原集合/webdav卷.pdf'), { method: 'DELETE', headers: davAuth, signal: AbortSignal.timeout(10000) });
-    assert.equal(del.status, 204);
+    assert.equal(upCommit.status, 200, `commit => ${upCommit.status} ${JSON.stringify(upCommit.body)}`);
 
-    // ③ 站内改名与删除（POST /rename、POST /remove）——path 是 / 分隔的字符串
+    // ② 改名 / 删除：走 API（mkdir/move 已各有专门的用例，这里只求覆盖 uplog 写点）
+    const del = await api('remove', { method: 'POST', body: { collection, path: '原集合', name: 'uplog卷.pdf' } });
+    assert.equal(del.status, 200, `remove => ${del.status} ${JSON.stringify(del.body)}`);
+
+    // ③ 条目改名（POST /rename）——path 是 / 分隔的字符串
     const renamed = await api('rename', { method: 'POST', body: { collection, path: '原集合', newName: '改过的集合' } });
     assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
     const afterRename = await manifest();
     assert.equal(afterRename.items[0].name, '改过的集合');
-    const removed = await api('remove', { method: 'POST', body: { collection, path: '改过的集合/改名页' } });
-    assert.equal(removed.status, 200, JSON.stringify(removed.body));
 
     const list = await readUplog();
     assert.ok(list.length >= 8, `uplog 事件太少：${list.length}`);
@@ -1112,9 +1116,16 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
       assert.ok(!/^(batch|stage-rename|remove|rename|move|mkdir)$/.test(e.type), `事件类型是旧的孤儿值：${e.type}`);
     }
     // 本次用例产生的这几条必须真的在（否则上面的循环可能只是没覆盖到我们的写点）
+    //
+    // ⚠️ 期望集变了：以前 `page`/`dir-move`/`file-remove` 靠 WebDAV 的
+    // MKCOL/MOVE/DELETE 产生；WebDAV 2026-12-09 起只读，这些改由 HTTP API 产生：
+    //   · upload      ← POST /files/:c/commit
+    //   · file-remove ← POST /remove（删单个文件）
+    //   · item-move   ← POST /rename（条目改名）
+    // （arrange 的事件由「whole item can be merged」和同名冲突两个用例覆盖。）
     const mine = list.filter((e) => e.collection === collection);
     const types = new Set(mine.map((e) => e.type));
-    for (const want of ['upload', 'page', 'dir-move', 'file-remove', 'item-move']) {
+    for (const want of ['upload', 'file-remove', 'item-move']) {
       assert.ok(types.has(want), `uplog 里没有 ${want} 事件，产事件的地方没有被覆盖：${[...types].join(', ')}`);
     }
     // 删除整条集合应当记成 item-remove（不是笼统的 remove）

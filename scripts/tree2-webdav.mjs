@@ -212,9 +212,29 @@ export function createWebdavHandler({
     return list.some((expected) => same(value, expected));
   }
 
+  /**
+   * 一个口令都没配时的行为。
+   *
+   * ⚠️ 这曾经是个**危险的默认值**：以前直接 `return 'admin'`（全放开），
+   * 理由是「仅本机开发用」。但 2026-12-09 站主要求 WebDAV 只留只读账号后，
+   * 生产环境的 admin/customer 口令被清空——只剩 visitor 时没问题，
+   * 可**万一 visitor 口令也被清空/打错**，整个 WebDAV 会静默变成读写全开，
+   * 也就是「本想关权限，结果开了权限」。
+   *
+   * 所以改成：未配口令时默认**当成只读访客**（fail-closed），
+   * 真要全放开必须显式设 TREE2_WEBDAV_OPEN=1（只应在本地开发用）。
+   */
+  const OPEN_WHEN_NO_CREDENTIAL = /^(1|true|yes)$/i.test(String(process.env.TREE2_WEBDAV_OPEN || ''));
+  if (!anyCredential) {
+    console.warn(OPEN_WHEN_NO_CREDENTIAL
+      ? '[webdav] ⚠️ 未配置任何口令且 TREE2_WEBDAV_OPEN=1：读写全开（仅限开发环境！）'
+      : '[webdav] 未配置任何口令：按只读访客处理（fail-closed）。要全开放请显式设 TREE2_WEBDAV_OPEN=1');
+  }
+
   /** 解析请求身份：'admin' | 'customer' | 'visitor' | null */
   function identify(req) {
-    if (!anyCredential) return 'admin'; // 未配口令时全放开（仅本机开发）
+    // 未配口令：默认降级为只读访客，而不是放开成 admin（见上面注释）
+    if (!anyCredential) return OPEN_WHEN_NO_CREDENTIAL ? 'admin' : 'visitor';
     const h = req.headers.authorization || '';
     let secret = '';
     let user = '';

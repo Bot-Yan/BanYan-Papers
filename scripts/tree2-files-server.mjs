@@ -2564,12 +2564,16 @@ const webdav = createWebdavHandler({
   objectsDir: OBJECTS,
   uplogFile: UPLOG_FILE,
   writeLibrary,    // WebDAV 的清单写操作进主服务串行队列，防并发互踩
-  token: cfg.token,
-  // WebDAV 专用口令（TREE2_WEBDAV_TOKEN）：与主口令并行有效。
-  // 主口令留给 console/backend/bot，WebDAV 客户端用这一套，可单独轮换不影响其它服务。
-  webdavToken: process.env.TREE2_WEBDAV_TOKEN || '',
-  // 分级账号：customer 只能新建目录与上传，visitor 只读。
-  customerToken: process.env.TREE2_CUSTOMER_TOKEN || '',
+  // ⚠️ WebDAV 不再接受主口令（2026-12-09 站主要求：WebDAV 只留只读账号）。
+  // 以前这里传 cfg.token + TREE2_WEBDAV_TOKEN + CUSTOMER_TOKEN，于是
+  //   · 主口令 = WebDAV 最高权限（读写删全开）
+  //   · customer 口令 = 可上传
+  // 两者都是「只要知道口令就能改资料库」的隐患。现在只保留 visitor 只读。
+  // 主口令（cfg.token）仍然用于 HTTP API（机器人 / 网页管理台），只是不再进 WebDAV。
+  token: '',
+  webdavToken: '',
+  // 分级账号：visitor 只读（列出 + 下载）。customer 已按站主要求移除。
+  customerToken: '',
   visitorToken: process.env.TREE2_VISITOR_TOKEN || '',
   // Basic 用户名可选配（不配则用户名随意，口令决定角色）
   adminUser: process.env.TREE2_ADMIN_USER || '',
