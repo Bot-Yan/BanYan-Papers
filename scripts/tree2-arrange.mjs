@@ -138,6 +138,18 @@ export function planArrangement(manifest, input) {
       output = target.output;
       incoming = [removed];
       retained = target.retained;
+      // ⚠️ 集合内移动时的**文件级同名冲突**：以前这里是写死的 conflicts:[]，
+      // 于是 move 一个文件到已有同名文件的目录会直接覆盖（apply 里一句
+      // output.c = [...retained, ...incoming] 就把旧的挤掉了），静默丢数据。
+      // 上传侧 attachToManifest 对同名文件是「覆盖」语义（那是重新上传同一份），
+      // 但移动不该覆盖，必须报冲突让人自己决定。
+      if (!target.conflictCount && type === 'f') {
+        const clash = retained.some(row => row.t === 'f' && row.n === removed.n);
+        if (clash) {
+          target.conflicts = [removed.n];
+          target.conflictCount = 1;
+        }
+      }
       if (target.conflictCount) {
         return {
           summary: { revision, movedEntries: 1, movedFiles: descendants([removed]).files.length, foldersRemoved, crossBatch: target.batch !== sourceBatch, foldersCreated: 0, conflicts: target.conflicts.slice(0, 12), conflictCount: target.conflictCount },

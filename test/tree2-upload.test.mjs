@@ -955,6 +955,47 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(done.status, 409, `缺片应 409，实际 ${done.status}`);
   });
 
+  await t.test('移动到已有同名文件的目录应 409，不能静默覆盖', async () => {
+    // 踩过的坑：集合内 move 的文件级冲突检测曾写死成 conflicts:[]，
+    // apply() 里 `output.c = [...retained, ...incoming]` 直接把旧的同名文件挤掉，
+    // 静默丢数据。上传侧的「同名覆盖」是重新上传同一份的正常语义，
+    // 但移动不该覆盖，必须报冲突。
+    const collection = '2044';
+    const entry = (name, content) => ({ t: 'f', n: name, k: file.key, s: content });
+    const folder = (n, c) => ({ t: 'd', n, c });
+    await writeFile(join(data, collection + '.json'), JSON.stringify({ items: [
+      {
+        name: 'I1自检', tree: folder('I1自检', [
+          entry('甲卷.pdf', 100),
+          folder('目标', [entry('甲卷.pdf', 999)]),
+        ]),
+      },
+    ] }));
+
+    const op = { action: 'move', kind: 'f', source: ['I1自检', '甲卷.pdf'], destination: ['I1自检', '目标'] };
+
+    // 预览阶段就应该报冲突
+    const preview = await api('arrange', { method: 'POST', body: { collection, ...op } });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.conflictCount, 1, '应检出 1 个文件级冲突');
+    assert.deepEqual(preview.body.conflicts, ['甲卷.pdf']);
+
+    // 带着 revision 提交时被 apply() 拦成 409
+    const applied = await api('arrange', {
+      method: 'POST', body: { collection, ...op, revision: preview.body.revision },
+    });
+    assert.equal(applied.status, 409, `同名文件应 409，实际 ${applied.status}`);
+
+    // 关键：目标目录里那份文件没被覆盖，源文件也还在
+    const manifest = await readManifest(collection);
+    const item = manifest.items.find(b => b.name === 'I1自检');
+    const srcFile = (item.tree.c || []).find(c => c.t === 'f' && c.n === '甲卷.pdf');
+    const tgt = (item.tree.c || []).find(c => c.t === 'd' && c.n === '目标');
+    const tgtFile = (tgt.c || []).find(c => c.t === 'f' && c.n === '甲卷.pdf');
+    assert.ok(srcFile, '源文件应还在原位置');
+    assert.equal(tgtFile.s, 999, '目标那份不应被覆盖');
+  });
+
   await t.test('whole item can be merged into another item', async () => {
     const collection = '2032';
     const entry = name => ({ t: 'f', n: name, k: file.key, s: file.bytes.length });
