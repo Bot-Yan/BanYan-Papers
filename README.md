@@ -67,8 +67,6 @@ $env:PORT = '8788'; npm run dev
 ├── .github/workflows/      # deploy.yml（自托管 runner 部署）、notify-deployment.yml
 ├── docs/
 │   └── treenext-review.md  # 架构、性能与功能审查（2026-11-15）
-├── ops/
-│   └── pdf-unlock/         # 独立的 PDF 解密服务（Flask + pikepdf）
 ├── public/tree2/           # 静态站：HTML / CSS / JS / vendor
 │   └── data/               # 运行时清单（.deployignore 保护，不进仓库）
 ├── scripts/                # 服务与工具，见下表
@@ -142,7 +140,7 @@ storage/tree2/
 | GET | `/api/tree2/collections` | 资料库索引（`public/tree2/data/collections.json`） |
 | GET | `/api/tree2/collections/:collection` | 该资料库的完整清单 |
 | GET | `/api/tree2/collections/:collection/index` | 预计算的导航索引（含条目完成标记 `done`） |
-| GET | `/api/tree2/collections/:collection/index?expand=subgroups` | 同上，但把**子组**摊平成独立条目（见下） |
+| GET | `/api/tree2/collections/:collection/index?expand=folder` | 同上，但把**条目下的 folder** 摊平成独立条目（见下） |
 | GET | `/api/tree2/collections/:collection/matrix` | 学科覆盖矩阵：每条目 × 每科目的 [试卷/答案/听力] 三位标记 |
 | GET | `/api/tree2/collections/:collection/items/:id` | 单个条目子树；`:id` 接受 **folderId 或条目名** |
 | GET | `/api/tree2/search/:collection?q=` | 站内搜索（文件名 + 拼音首字母链） |
@@ -230,11 +228,24 @@ storage/tree2/
 读操作默认公开（和站点一致），要私有化启动时加 `--private`（此时读也要口令，但 `/s/` 分享页除外）。
 后端代理转发时可以带 `X-Tree2-Actor`，会写进 `uplog` 便于审计。
 
-### 子组（subgroup）
+### 条目下的 folder 与 `expand=folder`
 
-**子组 = 集合内部再分的一层，只在接口层摊平，网页不摊平。** 名称统一用 `subgroup`（不用「场次/scene」）。
+**folder = 条目下面的一层目录，只在接口层摊平，网页不摊平。** 参数名、字段名统一用 `folder`
+（旧名 `subgroups` / `scenes` / 「子组」都不要再用了）。
 
-有些集合是把一批独立考试打包在一起，父集合只是个壳，内容全在各子目录里：
+层级关系：
+
+```text
+collection（2027）
+└── item        条目 = 一场考试
+    └── folder  条目下的一层目录（可选，可多层，但通常只一层）
+        └── file
+```
+
+> 注意：folder **不是**在 collection 下新建的。collection 下新增的是 **item**（`POST /api/tree2/items`）。
+> 在某个 item 里新增 folder 走 `POST /api/tree2/arrange {action:'mkdir'}`，`source` 传该 item 的名字。
+
+有些条目是把一批独立考试打包在一起，条目本身只是个壳，内容全在各 folder 里：
 
 ```text
 浙江省11月9场联考+质检（2026.11）
@@ -248,27 +259,28 @@ storage/tree2/
 
 | | 网页左树 | Console / Bot |
 |---|---|---|
-| 形态 | 保留大文件夹，点箭头缩进展开各子组 | **摊平**成独立集合 |
-| 触发 | 不传参数 | 显式带 `?expand=subgroups` |
+| 形态 | 保留大文件夹，点箭头缩进展开各 folder | **摊平**成独立条目 |
+| 触发 | 不传参数 | 显式带 `?expand=folder` |
 
 ```bash
-GET /api/tree2/collections/2027/index?expand=subgroups
+GET /api/tree2/collections/2027/index?expand=folder
 ```
 
-返回的 `items` 会把每个子组各算一条，每条带自己的 `files` / `dirs` / `bytes` /
-`online` / `done`，并多一个 `parentName` 标明出处：
+返回的 `items` 会把每个 folder 各算一条，每条带自己的 `files` / `dirs` / `bytes` /
+`online` / `done`，并多出 `parentName`（出处）和 `isFolder: true`（区别于真条目）：
 
 ```json
 { "name": "杭州一模", "parentName": "浙江省11月9场联考+质检（2026.11）",
-  "files": 6, "done": true, "folderId": "…", "path": "浙江省11月…/杭州一模" }
+  "isFolder": true, "files": 6, "done": true, "folderId": "…",
+  "path": "浙江省11月…/杭州一模" }
 ```
 
-**判定哪些子目录算子组**（`t2SubgroupDirs()`，`matrix` 接口用的是同一套）：
+**判定哪些子目录算 folder**（`folderDirs()`，`matrix` 接口用的是同一套）：
 
 1. 根目录下没有**内容文件**——有资料文件说明主体在本层，子目录只是补充；
-   但 `清单.md` / `README` 这类说明性文件不算（合集常放一份清单记录各子组信息）
+   但 `清单.md` / `README` 这类说明性文件不算（合集常放一份清单记录各 folder 信息）
 2. 子目录数量 ≥ 2——只有一个子目录时拆开等于把名字换一遍
-3. 子目录名不是纯学科分类（`地理`、`化学` 这种是分科，不是子组）
+3. 子目录名不是纯学科分类（`地理`、`化学` 这种是分科，不是分场）
 
 反例：「A1 福州一检 / 数学（重庆八中模拟二）」——周考借用了别的卷子，
 主体仍在本批根目录，不会被拆。
@@ -678,27 +690,6 @@ npm run check     # node --check scripts/tree2-files-server.mjs
 ```
 
 测试覆盖上传分片、秒传探测、访客访问等核心路径，在部署工作流里作为 CI 门禁执行。测试不进服务器（`.deployignore` 排除 `test/`）。
-
----
-
-## PDF 解密服务（可选）
-
-`ops/pdf-unlock/` 是独立的 Flask 服务：官网的文件预处理页向 `/api/pdf/unlock` 发送受保护的 PDF 字节，nginx 转给 `127.0.0.1:8791`，服务通过 pikepdf 调用 qpdf 在内存中重写并返回。
-
-- 需要打开密码的文件返回 **422**
-- 普通 PDF 按原样返回
-- 无数据库依赖
-- 由 `pdf-unlock.service` 管理，代码位于 `/opt/pdf-unlock-server/unlock_server.py`
-- 默认监听本机 8791，请求体上限 80 MiB
-- 用 `ALLOW_ORIGIN` 配置官网来源，多个用半角逗号分隔
-
-更新：把本目录的 `unlock_server.py` 发布到上述位置，重启 `pdf-unlock.service`，检查 `/api/pdf/health`。**正常的 TreeNext 发布只重启资料库主服务**，不动这个。
-
-本地测试需装 Flask 与 pikepdf：
-
-```bash
-python -m unittest discover -s ops/pdf-unlock
-```
 
 ---
 

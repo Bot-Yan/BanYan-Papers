@@ -514,7 +514,7 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.ok([401, 403].includes(moved.status), `MOVE 应被拒，实际 ${moved.status}`);
   });
 
-  await t.test('matrix: 200 with rows and subgroup children (rename regression guard)', async () => {
+  await t.test('matrix: 200 with rows and folder children (rename regression guard)', async () => {
     // 这条盯的是一次真实事故：把 const m 改名成 manifest 时，matrix 末尾的
     // m.schema / m.collection 漏改，接口直接 500。此前 matrix 没有任何测试覆盖。
     const collection = '2038';
@@ -592,14 +592,14 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(full.body.items[0].tree.c[0].c[0].o, 1, '整份清单也带在线标记');
   });
 
-  await t.test('subgroups: expand=subgroups flattens a collection, old expand=scenes is gone', async () => {
+  await t.test('folders: expand=folder flattens a collection, old expand=subgroups is gone', async () => {
     const collection = '2037';
-    // 合集型集合：根目录只有说明文件，内容全在 3 个子组里
+    // 合集型集合：根目录只有说明文件，内容全在 3 个 folder 里
     const sub = (name, fileName) => ({ t: 'd', n: name, folderId: `1111-${name}`, c: [
       { t: 'f', n: fileName, s: 4, h: 'e'.repeat(64), k: `ee/${'e'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' },
     ] });
     await writeFile(join(data, collection + '.json'), JSON.stringify({
-      collection, title: '子组测试',
+      collection, title: 'folder 测试',
       items: [{ name: '某省11月联考', section: 'L', type: '合集', tree: { n: '某省11月联考', t: 'd', folderId: '2222', c: [
         { t: 'f', n: '清单.md', s: 2, h: 'f'.repeat(64), k: `ff/${'f'.repeat(64)}.md`, e: '.md', w: '2026-11-30' },
         sub('甲市一模', '数学.pdf'), sub('乙市一模', '语文.pdf'), sub('丙市一模', '英语.pdf'),
@@ -611,21 +611,23 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(flat.status, 200);
     assert.equal(flat.body.items.length, 1, '不传参数时保留大文件夹');
     assert.equal(flat.body.items[0].name, '某省11月联考');
+    assert.equal(flat.body.items[0].isFolder, undefined, '普通条目不带 isFolder');
 
-    // expand=subgroups 摊平成 3 条，每条带 parentName
-    const expanded = await api(`collections/${collection}/index?expand=subgroups`);
+    // expand=folder 摊平成 3 条，每条带 parentName + isFolder
+    const expanded = await api(`collections/${collection}/index?expand=folder`);
     assert.equal(expanded.status, 200);
-    assert.equal(expanded.body.items.length, 3, '子组各算一条');
+    assert.equal(expanded.body.items.length, 3, 'folder 各算一条');
     assert.deepEqual(expanded.body.items.map((b) => b.name).sort(), ['丙市一模', '乙市一模', '甲市一模']);
     for (const b of expanded.body.items) {
-      assert.equal(b.parentName, '某省11月联考', '子组要知道自己属于哪个合集');
+      assert.equal(b.parentName, '某省11月联考', 'folder 要知道自己属于哪个条目');
+      assert.equal(b.isFolder, true, '摊平出来的要标 isFolder');
       assert.equal(b.files, 1);
     }
 
     // 旧参数名已移除（不保留兼容别名）
-    const legacy = await api(`collections/${collection}/index?expand=scenes`);
+    const legacy = await api(`collections/${collection}/index?expand=subgroups`);
     assert.equal(legacy.status, 200);
-    assert.equal(legacy.body.items.length, 1, 'expand=scenes 不再生效');
+    assert.equal(legacy.body.items.length, 1, 'expand=subgroups 不再生效');
   });
 
   await t.test('server search: pinyin chain, pruning, online flag, empty q, unknown collection', async () => {

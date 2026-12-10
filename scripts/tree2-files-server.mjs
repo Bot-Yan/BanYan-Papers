@@ -477,10 +477,14 @@ const isProvincial = (name) => !SECTION_ORDER.includes(String(name[0] || '').toU
  * 反例（不拆）：A1 福州一检 / 数学（重庆八中模拟二）、物理（厦门质检）
  *   —— 周考借用了别的卷子，主体仍在本批根目录。
  *
+ * 命名（2026-12-10 统一为 folder）：对外参数是 `expand=folder`、字段是 `folders`，
+ * 代码里的函数/变量也从 subgroup 改成 folder。"子组"只是中文表述，
+ * 它不是第三个层级——物理上就是条目下的一层 folder。
+ *
  * @param {{c?: Array}} tree 集合的目录树
  * @returns {Array} 代表各场次的子目录节点；不是合集时返回空数组
  */
-function subgroupDirs(tree) {
+function folderDirs(tree) {
   const children = (tree && tree.c) || [];
   const subdirs = children.filter((c) => c.t === 'd');
   // 根目录的「说明性文件」不算内容——合集常放一份 清单.md / README 记录各场信息，
@@ -499,8 +503,8 @@ function subgroupDirs(tree) {
     const SUBGROUP_HINT = /(\d{4}|届|考试|检测|联考|模拟|一模|二模|质检|期中|期末|月考|周考|调研)/;
     return !(bracket && SUBGROUP_HINT.test(bracket[2]));
   };
-  const subgroups = subdirs.filter((sub) => !isSubjectDir(sub.n));
-  return subgroups.length >= 2 ? subgroups : [];
+  const folders = subdirs.filter((sub) => !isSubjectDir(sub.n));
+  return folders.length >= 2 ? folders : [];
 }
 
 /** 从文件名 + 祖先目录推断这一批里每个学科有没有试卷/答案，返回 学科 → {paper, answer, listen}。 */
@@ -570,10 +574,11 @@ function itemDone(tree, batchName, extraSubjects = []) {
 route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, collection], url) => {
   requireRead(req);
   collection = safeCollection(collection);
-  // expand=subgroups：把「合集型」集合（如「浙江省11月9场联考」）里的各子组
-  // 摊平成独立条目，方便 Console / Bot 逐组看收集进度。
-  // 网页左树不传这个参数——它保留大文件夹，点箭头缩进展开各子组。
-  const expandSubgroups = url && url.searchParams.get('expand') === 'subgroups';
+  // expand=folder：把「合集型」集合（如「浙江省11月9场联考」）里的各 folder
+  // 摊平成独立条目，方便 Console / Bot 逐个看收集进度。
+  // 网页左树不传这个参数——它保留大文件夹，点箭头缩进展开各 folder。
+  // 旧参数名 expand=subgroups 已移除，不保留兼容别名。
+  const expandFolder = url && url.searchParams.get('expand') === 'folder';
   const raw = await fsp.readFile(path.join(cfg.data, `${collection}.json`), 'utf8').catch(() => null);
   if (!raw) throw new HttpError(404, '该分组的清单还没生成');
   const manifest = JSON.parse(raw);
@@ -596,19 +601,19 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
       }
     };
 
-    // 合集型集合（「浙江省11月9场联考」这类）摊平：每个子组各算一个集合。
-    // 只在带 expand=subgroups 时生效——网页左树要保留大文件夹形式（点箭头缩进展开），
-    // Console / Bot 需要逐组看进度，所以它们显式带上这个参数。
-    const subgroups = expandSubgroups ? subgroupDirs(b.tree) : [];
-    if (subgroups.length) {
-      return subgroups.map((sub) => {
+    // 合集型集合（「浙江省11月9场联考」这类）摊平：每个 folder 各算一个集合。
+    // 只在带 expand=folder 时生效——网页左树要保留大文件夹形式（点箭头缩进展开），
+    // Console / Bot 需要逐个看进度，所以它们显式带上这个参数。
+    const folders = expandFolder ? folderDirs(b.tree) : [];
+    if (folders.length) {
+      return folders.map((sub) => {
         const bytes = sumTreeBytes(sub);
         const files = countTreeFiles(sub);
-        // 这个子组自己的在线文件数与最近新增（recent 里带上子组自己的路径前缀）
+        // 这个 folder 自己的在线文件数与最近新增（recent 里带上它自己的路径前缀）
         let subOnline = 0;
-        const walkSubgroup = (n, folder) => {
+        const walkFolder = (n, folder) => {
           for (const c of n.c || []) {
-            if (c.t === 'd') walkSubgroup(c, `${folder}/${c.n}`);
+            if (c.t === 'd') walkFolder(c, `${folder}/${c.n}`);
             else {
               if (c.k && objects.has(c.k)) subOnline++;
               if (c.k && c.w && Date.parse(c.w) >= freshCutoff) {
@@ -617,15 +622,16 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
             }
           }
         };
-        walkSubgroup(sub, `${b.name}/${sub.n}`);
-        // 子组只判「本组涉及的学科」是否试卷+答案配对，不套省外卷只看语数英的规则
+        walkFolder(sub, `${b.name}/${sub.n}`);
+        // folder 只判「本组涉及的学科」是否试卷+答案配对，不套省外卷只看语数英的规则
         const subCtx = T2_SUBJECTS.filter((x) => sub.n.includes(x));
         const detail = subjectDetail(sub, sub.n, subCtx);
         const subDone = detail.size > 0 && [...detail.values()].every((c) => c && c.paper && c.answer);
         return {
-          // 子组名可能不含父合集名（「杭州一模…」），带上 parentName 便于调用方知道归属
+          // folder 名可能不含父条目名（「杭州一模…」），带上 parentName 便于调用方知道归属
           name: sub.n,
           parentName: b.name,
+          isFolder: true,
           section: b.section, type: b.type, date: b.date,
           files, dirs: (sub.c || []).filter((c) => c.t === 'd').length, bytes,
           subj: subCtx,
@@ -682,14 +688,14 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/matrix$/, async (req, res, [,
     return (cell && cell.paper ? 1 : 0) | (cell && cell.answer ? 2 : 0) | (cell && cell.listen ? 4 : 0);
   });
   // 只保留根目录下的文件，砍掉子目录：合集型批次（「浙江9场联考」）的父行是个空壳容器，
-  // 内容都在子组里、且已单独成行；父行再递归汇总就是重复计算，会出现
+  // 内容都在各 folder 里、且已单独成行；父行再递归汇总就是重复计算，会出现
   // 「父行有绿格但自己一个文件都没有」的错位。
   const ownOnly = (tree) => ({ ...tree, c: (tree.c || []).filter((c) => c.t !== 'd') });
   const rows = (manifest.items || []).map((b) => {
     const tree = b.tree || {};
-    const subgroups = subgroupDirs(tree);
-    // 有子组时父行只算自己的直属文件；没有子组时照常看整棵树
-    const scope = subgroups.length ? ownOnly(tree) : tree;
+    const folders = folderDirs(tree);
+    // 有 folder 时父行只算自己的直属文件；没有 folder 时照常看整棵树
+    const scope = folders.length ? ownOnly(tree) : tree;
     const detail = subjectDetail(scope, b.name);
     const row = {
       name: b.name,
@@ -698,16 +704,16 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/matrix$/, async (req, res, [,
       done: itemDone(scope, b.name),
       cells: packCells(detail),
     };
-    // 「子目录」的含义有两种，只有整批按子组/地区分包时才拆成子行——
-    // 判定规则集中在 subgroupDirs()，index 接口的摊平用的是同一套。
-    if (subgroups.length) {
-      row.children = subgroups.map((sub) => {
-        // 子组自带学科上下文的可能性低，集合名不带进来，避免把父名里的学科灌进每个子组
+    // 「子目录」的含义有两种，只有整批按 folder/地区分包时才拆成子行——
+    // 判定规则集中在 folderDirs()，index 接口的摊平用的是同一套。
+    if (folders.length) {
+      row.children = folders.map((sub) => {
+        // folder 自带学科上下文的可能性低，条目名不带进来，避免把父名里的学科灌进每个 folder
         // 子目录名若直接是学科（「地理」「化学」），把它当学科上下文，
         // 否则子目录里那些不含学科名的文件（「答案（福州）.pdf」）会归属不到学科。
         const subCtx = T2_SUBJECTS.filter((name) => sub.n.includes(name));
         const childDetail = subjectDetail(sub, sub.n, subCtx);
-        // 子组是集合内部的一场比赛，不套「省外卷只看语数英」的规则
+        // folder 是条目内部的场比赛，不套「省外卷只看语数英」的规则
         // （子目录叫「地理」时首字不是字母，会被误判成省外卷而永远不齐）。
         // 判据统一用「本组涉及的学科都要试卷+答案配对」。
         const childDone = childDetail.size > 0
