@@ -137,13 +137,17 @@ storage/tree2/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/tree2/collections` | 资料库索引（`public/tree2/data/collections.json`） |
+| GET | `/api/tree2/collections` | 资料库列表。`items` / `files` / `bytes` / `title` **按各集合真实清单现算**，不读 `collections.json` 里的陈旧值 |
 | GET | `/api/tree2/collections/:collection` | 该资料库的完整清单 |
 | GET | `/api/tree2/collections/:collection/index` | 预计算的导航索引（含条目完成标记 `done`） |
 | GET | `/api/tree2/collections/:collection/index?expand=folder` | 同上，但把**条目下的 folder** 摊平成独立条目（见下） |
 | GET | `/api/tree2/collections/:collection/matrix` | 学科覆盖矩阵：每条目 × 每科目的 [试卷/答案/听力] 三位标记 |
 | GET | `/api/tree2/collections/:collection/items/:id` | 单个条目子树；`:id` 接受 **folderId 或条目名** |
 | GET | `/api/tree2/search/:collection?q=` | 站内搜索（文件名 + 拼音首字母链） |
+
+> ⚠️ `collections.json` 只在**构建时**生成，之后上传/删除/建 folder 都不会回写它，
+> 里面的 `items` / `files` 是构建那一刻的快照（实测 2026-12-10：它写 21 条目 / 406 文件，
+> 实时 index 是 23 / 423）。它现在只用来提供「有哪些资料库」，数字一律由接口现算。
 
 > **清单字段名**：`collections.json` 与 `<collection>.json` 用 `collection` / `sections` / `items`；
 > 每个 `items[]` 条目的板块字段是 `section`（不是 `stage`）。

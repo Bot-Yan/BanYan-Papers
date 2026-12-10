@@ -409,7 +409,36 @@ function recalcManifestStats(manifest) {
 route('GET', /^\/api\/tree2\/collections$/, async (req, res) => {
   requireRead(req);
   const raw = await fsp.readFile(path.join(cfg.data, 'collections.json'), 'utf8').catch(() => '{"schema":"tree2/2","collections":[]}');
-  json(res, 200, JSON.parse(raw), { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+  const index = JSON.parse(raw);
+  // collections.json 是**构建时**生成的静态文件，里面的 items / files / bytes
+  // 只在构建那一刻算过一次，之后上传、删除、新建 folder 都不会回写它。
+  // 实测 2026-12-10：它写着 2027 有 21 条目 / 406 文件，而实时 index 是 23 / 423。
+  // 前端只靠它拿「有哪些资料库」（id/title），但把过期的数字一起发出去，
+  // 任何照着数字做判断的调用方都会算错。这里用各集合的真实清单现算一遍覆盖掉。
+  index.collections = await Promise.all((index.collections || []).map(async (meta) => {
+    const manifestRaw = await fsp.readFile(
+      path.join(cfg.data, `${meta.id}.json`), 'utf8').catch(() => null);
+    if (!manifestRaw) return meta;
+    let manifest;
+    try { manifest = JSON.parse(manifestRaw); } catch { return meta; }
+    const items = manifest.items || [];
+    let files = 0;
+    let bytes = 0;
+    for (const b of items) {
+      // 优先用清单里已算好的值；没有就现场数（老清单可能缺字段）
+      files += typeof b.files === 'number' ? b.files : countTreeFiles(b.tree);
+      bytes += typeof b.bytes === 'number' ? b.bytes : sumTreeBytes(b.tree);
+    }
+    return {
+      ...meta,
+      title: manifest.title || meta.title,
+      items: items.length,
+      files,
+      bytes,
+      updatedAt: meta.updatedAt,
+    };
+  }));
+  json(res, 200, index, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
 route('GET', /^\/api\/tree2\/collections\/([^/]+)$/, async (req, res, [, collection]) => {
@@ -606,7 +635,7 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
     // Console / Bot 需要逐个看进度，所以它们显式带上这个参数。
     const folders = expandFolder ? folderDirs(b.tree) : [];
     if (folders.length) {
-      return folders.map((sub) => {
+      const rows = folders.map((sub) => {
         const bytes = sumTreeBytes(sub);
         const files = countTreeFiles(sub);
         // 这个 folder 自己的在线文件数与最近新增（recent 里带上它自己的路径前缀）
@@ -642,6 +671,40 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
           done: subDone,
         };
       });
+
+      // 父条目根目录下的直属文件（典型是 清单.md）不能因为摊平就消失：
+      // folderDirs() 判定合集时把「说明性文件」排除在内容文件之外，
+      // 所以根下可能还躺着文件。以前这里直接 return 子 folder 行，
+      // 那些直属文件既不在任何子行里、父行也不再出现，白白少算。
+      // 实测 2027：父行 files=14，子 folder 合计 13，差的就是 清单.md。
+      // 这里补一条「直属文件」行，保证 sum(展开后 files) == 父条目 files。
+      const ownFiles = (b.tree && b.tree.c || []).filter((c) => c.t === 'f');
+      if (ownFiles.length) {
+        let ownOnline = 0;
+        let ownBytes = 0;
+        for (const f of ownFiles) {
+          ownBytes += f.s || 0;
+          if (f.k && objects.has(f.k)) ownOnline++;
+        }
+        rows.push({
+          // 用父条目名 + 后缀，避免和任何子 folder 重名；调用方靠 isFolder/parentName 区分
+          name: `${b.name} · 直属文件`,
+          parentName: b.name,
+          isFolder: false,
+          directFiles: true,
+          section: b.section, type: b.type, date: b.date,
+          files: ownFiles.length,
+          dirs: 0,
+          bytes: ownBytes,
+          subj: [],
+          folderId: (b.tree || {}).folderId,
+          path: b.name,
+          tree: { n: b.name, t: 'd', folderId: (b.tree || {}).folderId, p: (b.tree || {}).p },
+          online: ownOnline,
+          done: false,
+        });
+      }
+      return rows;
     }
 
     walk(b.tree || {}, b.name);

@@ -613,21 +613,64 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(flat.body.items[0].name, '某省11月联考');
     assert.equal(flat.body.items[0].isFolder, undefined, '普通条目不带 isFolder');
 
-    // expand=folder 摊平成 3 条，每条带 parentName + isFolder
+    // expand=folder 摊平成 4 条：3 个 folder + 1 条「直属文件」
+    // （根下的 清单.md 不能因为摊平就消失，见下方 files 守恒断言）
     const expanded = await api(`collections/${collection}/index?expand=folder`);
     assert.equal(expanded.status, 200);
-    assert.equal(expanded.body.items.length, 3, 'folder 各算一条');
-    assert.deepEqual(expanded.body.items.map((b) => b.name).sort(), ['丙市一模', '乙市一模', '甲市一模']);
-    for (const b of expanded.body.items) {
+    assert.equal(expanded.body.items.length, 4, '3 个 folder + 1 条直属文件');
+    const folderRows = expanded.body.items.filter((b) => b.isFolder);
+    assert.deepEqual(folderRows.map((b) => b.name).sort(), ['丙市一模', '乙市一模', '甲市一模']);
+    for (const b of folderRows) {
       assert.equal(b.parentName, '某省11月联考', 'folder 要知道自己属于哪个条目');
-      assert.equal(b.isFolder, true, '摊平出来的要标 isFolder');
       assert.equal(b.files, 1);
     }
+
+    // 根下直属文件必须单独成行，否则摊平后总数会少
+    const direct = expanded.body.items.find((b) => b.directFiles);
+    assert.ok(direct, '根下直属文件要单独成行');
+    assert.equal(direct.files, 1, '清单.md 计入');
+    assert.equal(direct.parentName, '某省11月联考');
+    assert.equal(direct.isFolder, false, '不是 folder');
+    assert.ok(direct.name.includes('直属文件'));
+
+    // 关键：摊平前后「所有文件」都要被算到，不能丢。
+    // 手写清单没有预结算的 files 字段，所以这里直接按两份视图覆盖到的内容核对：
+    // 未摊平时父行代表整棵树（1 个 md + 3 个 folder 各 1 个 = 4）；
+    // 摊平后 3 个 folder 行 + 1 条直属文件行，加起来也必须是 4。
+    const sumAfter = expanded.body.items.reduce((n, b) => n + (b.files || 0), 0);
+    assert.equal(sumAfter, 4, '摊平后文件总数必须是 4（3 个 folder + 清单.md），不能丢文件');
 
     // 旧参数名已移除（不保留兼容别名）
     const legacy = await api(`collections/${collection}/index?expand=subgroups`);
     assert.equal(legacy.status, 200);
     assert.equal(legacy.body.items.length, 1, 'expand=subgroups 不再生效');
+  });
+
+  await t.test('GET /collections 的数字要现算，不能用 collections.json 里的陈旧值', async () => {
+    const collection = '2038';
+    // 清单里 2 个条目，共 3 个文件
+    const f = (n, s) => ({ t: 'f', n, s, h: 'a'.repeat(64), k: `aa/${'a'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' });
+    await writeFile(join(data, collection + '.json'), JSON.stringify({
+      collection, title: '现算测试',
+      items: [
+        { name: '甲', section: 'A', tree: { n: '甲', t: 'd', folderId: '1', c: [f('x.pdf', 10), f('y.pdf', 20)] } },
+        { name: '乙', section: 'B', tree: { n: '乙', t: 'd', folderId: '2', c: [f('z.pdf', 30)] } },
+      ],
+    }));
+    // collections.json 里故意写成过期的 1 条目 / 0 文件（模拟构建后不再回写）
+    await writeFile(join(data, 'collections.json'), JSON.stringify({
+      schema: 'tree2/2',
+      collections: [{ id: collection, title: '旧标题', subtitle: '旧副标题', items: 1, files: 0, bytes: 0 }],
+    }));
+
+    const r = await api('collections');
+    assert.equal(r.status, 200);
+    const meta = r.body.collections.find((c) => c.id === collection);
+    assert.ok(meta, '集合要出现在列表里');
+    assert.equal(meta.items, 2, 'items 要按真实清单现算，不用 collections.json 的 1');
+    assert.equal(meta.files, 3, 'files 要按真实清单现算，不用 collections.json 的 0');
+    assert.equal(meta.bytes, 60, 'bytes 要按真实清单现算');
+    assert.equal(meta.title, '现算测试', '标题取清单里的真值');
   });
 
   await t.test('server search: pinyin chain, pruning, online flag, empty q, unknown collection', async () => {
