@@ -173,6 +173,20 @@ async function writeJsonAtomic(file, value, indent = 2) {
   }
 }
 
+// 改名时要保住的扩展名白名单。只认「明确是格式后缀」的那些，
+// 不认任意 .ddd —— 否则「化学答案 12.09」里的 .09 会被当成扩展名。
+// 长的排前面，保证 .tar.gz 先于 .gz 命中。
+const KNOWN_EXT = [
+  '.tar.gz', '.tar.bz2', '.tar.xz',
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx',
+  '.wps', '.et', '.dps', '.csv', '.txt', '.md', '.rtf', '.odt', '.ods', '.odp',
+  '.zip', '.rar', '.7z', '.gz', '.bz2', '.xz', '.tar', '.iso',
+  '.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.wma', '.amr', '.ape',
+  '.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm',
+  '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tif', '.tiff', '.svg',
+  '.json', '.xml', '.html', '.htm',
+];
+
 // ---------------------------------------------------------------- Navidrome 音频直通
 // 配置 navidrome.json 的 internal 即启用服务端转发，否则直接读取本地对象。
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac']);
@@ -2023,9 +2037,19 @@ route('POST', /^\/api\/tree2\/rename$/, async (req, res) => {
     let renamed = '';
     if (name) {
       // 文件重命名：扩展名不能变（存储键 = sha256+扩展名，改了就对不上对象）
-      const oldExt = (/\.[a-z0-9]{1,8}$/i.exec(name) || [''])[0].toLowerCase();
-      const newExt = (/\.[a-z0-9]{1,8}$/i.exec(newName) || [''])[0].toLowerCase();
-      if (oldExt !== newExt) throw new HttpError(400, '扩展名不能改（会破坏存储键），只改名字部分');
+      //
+      // ⚠️ 2026-12-13 事故：原来用 /\.[a-z0-9]{1,8}$/ 取扩展名，把
+      // 「化学答案 12.09.pdf → 化学答案 12.10」这种**日期里的小数点**当成扩展名，
+      // 判定 .pdf ≠ .10 直接拒绝，站主明明没改扩展名。
+      //
+      // 改成：扩展名只认「已知文档/音频扩展名」白名单；原名的扩展名必须在
+      // 新名字末尾原样保留。新名字里出现的其它小数点一律当普通字符，
+      // 不参与扩展名比较 —— 因为存储键看的是原名扩展名，改不了。
+      const knownExt = KNOWN_EXT.find((e) => name.toLowerCase().endsWith(e)) || '';
+      if (knownExt && !newName.toLowerCase().endsWith(knownExt)) {
+        throw new HttpError(
+          400, `扩展名不能改（会破坏存储键），新名字要以 ${knownExt} 结尾`);
+      }
       let node = item.tree;
       for (const s2 of segs.slice(1)) {
         node = (node.c || []).find((c) => c.t === 'd' && c.n === s2);

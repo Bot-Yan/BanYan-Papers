@@ -1148,7 +1148,6 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
     const afterRename = await manifest();
     assert.equal(afterRename.items[0].name, '改过的集合');
-
     const list = await readUplog();
     assert.ok(list.length >= 8, `uplog 事件太少：${list.length}`);
     // uplog 是全服务共用的，前面的用例也往里写过：只校验「每条都合规」，不假定只有本条资料库
@@ -1178,6 +1177,56 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(del2.status, 200, JSON.stringify(del2.body));
     const kinds = (await readUplog()).map((e) => e.type);
     assert.ok(kinds.includes('item-remove'), `删除整条条目应记 item-remove：${kinds.join(', ')}`);
+  });
+
+  await t.test('rename: 日期小数点不能被当成扩展名（2026-12-13 事故回归）', async () => {
+    // 事故现场：管理员把「化学答案 12.09.pdf」改成「化学答案 12.10」，
+    // 服务端用 /\.[a-z0-9]{1,8}$/ 取扩展名，把 ".10" 当扩展名，
+    // 判定 .pdf ≠ .10 → 报「扩展名不能改」，可管理员根本没动扩展名。
+    const collection = 'renameext';
+    await writeFile(join(data, collection + '.json'), JSON.stringify({ items: [{
+      name: '化学试卷条目', section: 'D', type: '合集', folderId: '3001',
+      tree: { n: '化学试卷条目', t: 'd', folderId: '3001', c: [
+        { n: '化学答案 12.09.pdf', t: 'f', k: 'aa/bb.pdf' },
+        { n: '化学答案 2026.12.pdf', t: 'f', k: 'cc/dd.pdf' },
+      ] },
+    }] }));
+
+    const ren = (oldName, newName) => api('rename', {
+      method: 'POST',
+      body: { collection, path: '化学试卷条目', name: oldName, newName },
+    });
+
+    // ① 日期换一天、扩展名不变 → 必须成功（事故点）
+    const ok1 = await ren('化学答案 12.09.pdf', '化学答案 12.10.pdf');
+    assert.equal(ok1.status, 200, `日期改名被误拒：${JSON.stringify(ok1.body)}`);
+
+    // ② 名字里带年份小数点的，改后面的文字也要能过
+    const ok2 = await ren('化学答案 2026.12.pdf', '化学答案 2026.12 修订版.pdf');
+    assert.equal(ok2.status, 200, `带年份小数点被误拒：${JSON.stringify(ok2.body)}`);
+
+    // ③ 改名真的落盘
+    const m = await readManifest(collection);
+    const names = [];
+    (function walk(n) {
+      for (const c of n.c || []) {
+        if (c.t === 'd') walk(c); else names.push(c.n);
+      }
+    })(m.items[0].tree);
+    assert.deepEqual(names.sort(),
+      ['化学答案 12.10.pdf', '化学答案 2026.12 修订版.pdf'].sort(), JSON.stringify(names));
+
+    // ④ 真改扩展名 → 拒绝
+    const bad = await ren('化学答案 12.10.pdf', '化学答案 12.10.mp3');
+    assert.equal(bad.status, 400, '改扩展名应当被拒');
+
+    // ⑤ 丢掉扩展名 → 拒绝
+    const bad2 = await ren('化学答案 12.10.pdf', '化学答案 12.10');
+    assert.equal(bad2.status, 400, '去掉扩展名应当被拒');
+
+    // ⑥ 大小写变体 → 允许（存储键按原名扩展名，不变）
+    const ok3 = await ren('化学答案 12.10.pdf', '化学答案 12.10.PDF');
+    assert.equal(ok3.status, 200, `大小写不该被拦：${JSON.stringify(ok3.body)}`);
   });
 
   await t.test('uplog: contract rejects unknown types and fills collection/at itself', async () => {
