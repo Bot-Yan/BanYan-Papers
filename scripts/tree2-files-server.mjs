@@ -604,11 +604,26 @@ function subjectDetail(tree, batchName, extraSubjects = []) {
   return detail;
 }
 
-/** 这一批是否「全科齐」。 */
+/** 这一批是否「全科齐」。
+ *
+ * ⚠️ 2026-12-13 站主反馈：「缺政治历史还是提示 Done」。
+ * 原实现是 `[...detail.keys()]` —— 只要求**树上出现过的**学科齐全。
+ * 后果：D3 福高12月里压根没有政治、历史文件，这两个学科就不进 detail，
+ * 于是「语文数学英语物理化学生物地理」七科齐了就直接 Done，
+ * 缺失的政治历史永远发现不了。B4 恰好九科都在，才会被要求九科齐 ——
+ * 同一个资料库里两个条目用了两套标准。
+ *
+ * 现在：**省内卷按固定学科集判**（高考九科），缺哪科都算没完成。
+ * 省外卷仍只看语数英（那边本来就不考全部九科）。
+ */
+const T2_FULL_SUBJECTS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理'];
+
 function itemDone(tree, batchName, extraSubjects = []) {
   const detail = subjectDetail(tree, batchName, extraSubjects);
-  const names = isProvincial(batchName) ? [`语文`, `数学`, `英语`] : [...detail.keys()];
-  return names.length > 0 && names.every((n) => {
+  const names = isProvincial(batchName)
+    ? [`语文`, `数学`, `英语`]
+    : T2_FULL_SUBJECTS;
+  return names.every((n) => {
     const cell = detail.get(n);
     return Boolean(cell && cell.paper && cell.answer);
   });

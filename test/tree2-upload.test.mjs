@@ -1229,6 +1229,40 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(ok3.status, 200, `大小写不该被拦：${JSON.stringify(ok3.body)}`);
   });
 
+  await t.test('done: 缺科必须算没完成，不能只要求树上出现过的学科（2026-12-13 回归）', async () => {
+    // 事故现场：D3福高12月 只有 7 科（缺政治、历史），index 却返回 done:true。
+    // 根因是 itemDone 用 [...detail.keys()]，只要求「树上出现过的」学科齐全。
+    const collection = 'donecheck';
+    const mk = (name, files) => ({
+      name, section: 'D', type: '合集', folderId: '9001',
+      tree: { n: name, t: 'd', folderId: '9001', c: files.map((f) => ({ n: f, t: 'f', k: 'aa/bb.pdf' })) },
+    });
+    const seven = ['语文', '数学', '英语', '物理', '化学', '生物', '地理'];
+    const nine = [...seven, '政治', '历史'];
+    const files = (subs) => subs.flatMap((s) => [
+      `${s}试卷 某考试.pdf`, `${s}答案 某考试.pdf`,
+    ]);
+    await writeFile(join(data, collection + '.json'), JSON.stringify({
+      schema: 'tree2/2', collection, title: '完成度测试', sections: {}, items: [
+        mk('D1缺政治历史', files(seven)),
+        mk('D2九科齐', files(nine)),
+        mk('省外缺物理', files(['语文', '数学', '英语'])),
+      ],
+    }));
+
+    const res = await api(`collections/${collection}/index`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const by = new Map(res.body.items.map((b) => [b.name, b]));
+
+    assert.equal(by.get('D1缺政治历史').done, false,
+      '缺政治历史的条目不该判 Done');
+    assert.equal(by.get('D2九科齐').done, true,
+      '九科齐全的条目应当判 Done');
+    // 省外卷（无字母前缀）只看语数英，不要求九科
+    assert.equal(by.get('省外缺物理').done, true,
+      '省外卷只看语数英，不该要求物理');
+  });
+
   await t.test('uplog: contract rejects unknown types and fills collection/at itself', async () => {
     const { makeEvent, normalizeEvent, eventFingerprint, EVENT_TYPES } = await import(pathToFileURL(uplogModule).href);
     // 12-01 之前的孤儿类型：写进去时就得炸，而不是等本地程序读不懂
