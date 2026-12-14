@@ -1295,7 +1295,7 @@ function fileRow(file, parent, focus, collection) {
       </div>
     </div>
     <div class="t2-file-act">
-      <button class="t2-btn" type="button" data-a="share"${online ? '' : ' disabled'} title="生成 /s/ 短链发给别人">分享</button>
+      <button class="t2-btn" type="button" data-a="share"${online ? '' : ' disabled'} title="生成 /s/ 分享链接发给别人">分享</button>
       <button class="t2-btn" type="button" data-a="view"${online && canRender(file.n) ? '' : ' disabled'}>预览</button>
       <button class="t2-btn primary" type="button" data-a="down"${online ? '' : ' disabled'}>下载</button>
     </div>`;
@@ -1598,7 +1598,7 @@ function doShare(file) {
   shareDialog({
     name: file.n,
     url: `${apiBase() || location.origin}/s/${file.k}`,
-    note: kindOf(file.n) === 'audio' ? '打开链接即可在线播放。' : '打开链接即可预览或下载文件。',
+    note: kindOf(file.n) === 'audio' ? '打开链接即可在线播放（站内分享，无需提取码）。' : '打开链接即可预览或下载文件（站内分享，无需提取码）。',
   });
 }
 
@@ -1609,7 +1609,7 @@ function shareFolder(folderPath) {
   shareDialog({
     name: folderPath,
     url: `${apiBase() || location.origin}${path}`,
-    note: '打开链接即可浏览这个文件夹和下载资料。',
+    note: '打开链接即可浏览这个文件夹和下载资料（无需提取码）。',
   });
 }
 

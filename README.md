@@ -2,7 +2,7 @@
 
 一套轻量、美观、高效的多文件分享框架。
 
-从单个文件到整棵目录树，从在线预览到短链分发，开箱即用。
+从单个文件到整棵目录树，从在线预览到分享分发，开箱即用。
 
 ---
 
@@ -19,9 +19,9 @@
 
 - **多文件批量上传**——分片上传（每片 ≤ 8 MB，可乱序、可重传），按 sha256 校验合并
 - **在线预览**——PDF / Word / Excel / 图片 / 文本 / 音频，浏览器内直接看，无需下载
-- **目录树管理**——集合内任意层级的目录，支持移动、改名、整批并入，目录绑定稳定 ID（改名后旧链接不失效）
-- **WebDAV 挂载**——像用本地网盘一样操作，支持 Windows「添加网络位置」/ macOS Finder / rclone
-- **短链分享**——长存储键换成「短码 + 四位提取码」，带限流防枚举
+- **目录树管理**——资料库内任意条目里的任意层级目录，支持移动、改名、整个条目并入，目录绑定稳定 ID（改名后旧链接不失效）
+- **WebDAV 只读挂载**——像用本地网盘一样浏览、下载，支持 Windows「添加网络位置」/ macOS Finder / rclone
+- **站内分享与短链**——站内分享生成确定性的 `/s/`（单文件）和 `/d/`（目录）链接；管理台可再生成「短码 + 四位提取码」的短链，带限流与有效期
 - **打包下载**——整个目录一键打成 ZIP
 - **入库推送**——文件入库后向外部系统推送事件（可关闭）
 
@@ -43,7 +43,8 @@ npm run dev
 
 打开 <http://127.0.0.1:8787/tree2/index.html?api=reset>，进入示例文件夹查看预览。
 
-- 上传走 WebDAV：`http://127.0.0.1:8787/webdav/`，用户名任意，密码 `tree2-local-preview`
+- WebDAV 只读挂载：`http://127.0.0.1:8787/webdav/`（本地示例未配置访客口令，可直接浏览/下载；只读）
+- 上传与目录整理走 `/api/tree2/*`，本地管理口令 `tree2-local-preview`（启动脚本通过 `--token` 传入）
 - 示例数据落在 `storage/local-preview/`，与生产隔离
 - 本地音频使用与线上相同的 Navidrome 分享页外观
 
@@ -149,8 +150,8 @@ storage/tree2/
 
 - `q`：文件名片段，或「条目 + 目录 + 文件」的拼音首字母链，大小写不敏感。
 - `kind`：按文件类型过滤，取值 `pdf` / `docx` / `sheet` / `slides` / `image` / `audio` / `text` / `archive` / `legacy-doc` / `legacy-ppt` / `other`。
-- `q` 和 `kind` 至少给一个；可以只给 `kind`，即跨集合按类型筛选文件（懒加载的左树也靠它拿到未展开集合的匹配文件）。
-- 返回剪枝后的集合子树：只保留命中文件及其父目录，命中文件在库时带 `o: 1`。
+- `q` 和 `kind` 至少给一个；可以只给 `kind`，即在当前资料库内跨条目按类型筛选文件（懒加载的左树也靠它拿到未展开条目的匹配文件）。
+- 返回剪枝后的条目子树：只保留命中文件及其父目录，命中文件在库时带 `o: 1`。
 
 > ⚠️ `collections.json` 只在**构建时**生成，之后上传/删除/建 folder 都不会回写它，
 > 里面的 `items` / `files` 是构建那一刻的快照（实测 2026-12-10：它写 21 条目 / 406 文件，
@@ -222,11 +223,23 @@ storage/tree2/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/s/<存储键>` | 分享落地页（确定性链接）；音频已注册黑胶页则 302 到 `/music/share/<id>` |
-| GET | `/s/<短码>` | 短链落地页，不带 `pin` 出提取码页 |
+| GET | `/s/<存储键>` | 站内分享按钮生成的确定性落地页；音频已注册黑胶页则 302 到 `/music/share/<id>` |
+| GET | `/s/<短码>` | 管理端短链落地页，不带 `pin` 出提取码页（默认 30 天有效） |
 
-> 注意 `/d/` 目录分享**不在此列**，它走「读」档（见上一节的说明）：短链页自带提取码、
-> 有效期与尝试次数限制，而 `/d/` 只认路径/ID。`--private` 模式下 `/s/` 仍公开，`/d/` 变私有。
+**两套 `/s/` 的分工**
+
+- `/s/<存储键>`：站内网页的文件「分享」按钮直接用；不需要管理口令，不带提取码，只要对象还在就有效。
+- `/s/<短码>`：通过 `POST /api/tree2/shortlink` 生成（要写口令），带四位提取码、默认 30 天过期、可吊销、有限流。
+- 短链只是把同一个存储 `key` 映射成「短码 + 提取码」，不复制文件。网站前端是公开页面、不持有
+  `TREE2_TOKEN`，所以不能自己创建短链；短链由 Console / 管理端生成。
+
+**目录分享的两个入口**
+
+- `/d/id/:collection/<folderId>` 优先使用稳定目录 ID，目录改名后仍有效；
+- `/d/:collection/<路径>` 是路径式回退，改名后可能失效，旧数据没有 `folderId` 时才会用到。
+
+> 注意 `/d/` 目录分享**不在此列**，它走「读」档（见上一节的说明）：只有 `/s/<短码>` 带提取码、
+> 有效期与尝试次数限制，而 `/s/<存储键>` 和 `/d/` 只认链接/路径/ID。`--private` 模式下 `/s/` 仍公开，`/d/` 变私有。
 
 ### 7. 目录分享页（🔑 读）
 
@@ -329,37 +342,36 @@ GET /api/tree2/collections/2027/index?expand=folder
 /webdav/2027/<条目>/<子目录>/…   → 递归
 ```
 
-支持 `PROPFIND`、`GET`/`HEAD`（含 Range）、`PUT`、`MKCOL`、`MOVE`、`DELETE`、`LOCK`/`UNLOCK`、`PROPPATCH`。
+支持 `PROPFIND`、`GET`/`HEAD`（含 Range）、`OPTIONS`、`PROPPATCH`、`LOCK`/`UNLOCK`。
+`PROPPATCH` / `LOCK` / `UNLOCK` 只是客户端兼容用的空实现，不改资料。
+`PUT` / `MKCOL` / `MOVE` / `DELETE` 等写方法一律返回 403——**WebDAV 只读**。
 
-### 角色与口令
+### 账号
 
-Basic 密码填以下任一口令（也接受 `Bearer`），**口令决定角色**；用户名默认随意。
+只剩一个只读访客账号。Basic 密码或 `Bearer` 填 `TREE2_VISITOR_TOKEN`；用户名默认任意，
+如果配置了 `TREE2_VISITOR_USER`，Basic 用户名必须与它一致。
 
-| 环境变量 | 角色 | 权限 |
-|---|---|---|
-| `TREE2_TOKEN` / `TREE2_WEBDAV_TOKEN` | 管理员 | 全部读写：上传、建条目、改名、移动、下架 |
-| `TREE2_CUSTOMER_TOKEN` | 顾客 | 只在条目内新建目录与上传文件（不能覆盖已有文件）；不能删除/移动/改名，不能建条目 |
-| `TREE2_VISITOR_TOKEN` | 访客 | 只读：`PROPFIND` 列出、`GET`/`HEAD` 下载 |
+| 环境变量 | 作用 |
+|---|---|
+| `TREE2_VISITOR_TOKEN` | 只读访客口令（`PROPFIND` / `GET` / `HEAD` / `OPTIONS`） |
+| `TREE2_VISITOR_USER` | 可选；Basic 用户名需与之一致 |
 
-`OPTIONS` 排在鉴权之前放行，否则 Windows「添加网络位置」拿不到 `DAV: 1,2` 会判定文件夹无效。越权请求返回 403 并说明原因。
+`TREE2_TOKEN`、`TREE2_WEBDAV_TOKEN`、`TREE2_CUSTOMER_TOKEN`、`*_ADMIN_USER`、`*_CUSTOMER_USER`
+都不再用于 WebDAV，旧 `.env` 里留着也没用。未配置 `TREE2_VISITOR_TOKEN` 时 WebDAV 按只读访客处理
+（不要求口令，写操作仍然 403，fail-closed）。
 
-### 条目级操作
+`OPTIONS` 排在鉴权之前放行，否则 Windows「添加网络位置」拿不到 `DAV: 1,2` 会判定文件夹无效。
+越权请求返回 403 并说明原因。**要改资料请走 `/api/tree2/*`、管理台或 eea-bot**。
 
-```text
-MKCOL  /webdav/<资料库>/<条目>         新建条目
-MOVE   /webdav/<资料库>/<条目>   →  重命名条目（重算 section/type/date）
-DELETE /webdav/<资料库>/<条目>         下架整个条目（清单移除 + 引用检查后回收）
-```
-
-资料库本身不能通过 WebDAV 删除或移动。
-
-**nginx 侧要求**：`/webdav` 反向代理到 `127.0.0.1:8787` 时，必须关闭 `proxy_buffering` / `proxy_request_buffering`，否则大文件上传会整份堆内存。
+**nginx 侧**：`/webdav` 反向代理到 `127.0.0.1:8787` 即可。以前为防止 WebDAV 上传堆内存
+而要求关闭的 `proxy_buffering` / `proxy_request_buffering` 对只读挂载已不是必需。
 
 ---
 
 ## 短链分享
 
-`scripts/tree2-shortlinks.mjs` 把长存储键链接换成「短码 + 四位提取码」：
+`scripts/tree2-shortlinks.mjs` 是**管理端**的另一种文件分享形式；站内分享按钮仍然使用确定性的
+`/s/<存储键>` 链接（两套 `/s/` 的分工见上文）：
 
 ```text
 原链接  /s/a5/a536514b…9d8.pdf
@@ -369,6 +381,8 @@ DELETE /webdav/<资料库>/<条目>         下架整个条目（清单移除 + 
 - 短码是 32 字母表随机（去掉 `0/O/1/l/I`），约 10¹⁴ 量级——**挡掩码的是短码本身**，四位提取码是第二道确认
 - **限流**：同一「短码 + 客户端」10 分钟内错 5 次锁定 10 分钟，回 429 带 `Retry-After`，防止四位数枚举
 - 默认 30 天有效；同一存储键复用未过期的短码，不会每点一次就发一条新链接
+- 创建：`POST /api/tree2/shortlink`（要写口令，Console 的「复制分享链接」走它）；
+  列出：`GET /api/tree2/shortlink`；吊销：`DELETE /api/tree2/shortlink/<短码>`
 
 注册表在 `TREE2_SHARES_DIR/shortlinks.json`。
 
@@ -376,20 +390,20 @@ DELETE /webdav/<资料库>/<条目>         下架整个条目（清单移除 + 
 
 ## 目录整理与离线重扫
 
-`POST /api/tree2/arrange` 使用同一组参数预览及执行。请求带 `group`、`action`、`source` 路径数组，以及操作所需的 `name` 或 `kind`、`destination`。预览返回 `revision`、移动文件数和冲突摘要；执行时带回 `revision`，服务会在写入前重新校验。
+`POST /api/tree2/arrange` 使用同一组参数预览及执行。请求带 `collection`、`action`、`source` 路径数组，以及操作所需的 `name` 或 `kind`、`destination`。预览返回 `revision`、移动文件数和冲突摘要；执行时带回 `revision`，服务会在写入前重新校验。
 
-### 跨集合移动
+### 跨条目移动
 
-`destination[0]` 填其他批次名即可把文件或整个文件夹搬到该批次。目标批次必须已存在（不会自动新建），批次内缺失的末级目录会自动创建。跨批次预览会带 `crossBatch: true`，自动创建目录时带 `foldersCreated: 1`。批次统计随内容走，写盘前统一重算。文件夹跨集合移动保留目录身份（`folderId`），旧分享链接继续打开原目录。
+`destination[0]` 填其他条目名即可把文件或整个文件夹搬到该条目。目标条目必须已存在（不会自动新建），条目内缺失的末级目录会自动创建。跨条目预览会带 `crossBatch: true`（字段名沿用旧称），自动创建目录时带 `foldersCreated: 1`。条目统计随内容走，写盘前统一重算。文件夹跨条目移动保留目录身份（`folderId`），旧分享链接继续打开原目录。
 
-### 整批并入
+### 整个条目并入
 
-`source` 只有一段集合名且 `kind: 'd'` 时是**整个并入**：把该集合的全部顶层条目搬进 `destination`，然后移除原集合。
+`source` 只有一段条目名且 `kind: 'd'` 时是**整个条目并入**：把该条目的全部内容搬进 `destination`，然后移除原条目。
 
-- 目标必须是另一集合内的具体目录（不能是集合根目录，不能是自身）
-- 目录不存在会自动创建；任一条目与目标同名则整体拒绝
-- 空集合会被拒绝
-- **此操作不可逆**，Console 会在确认弹窗里写明原集合将被移除
+- 目标必须是另一条目内的具体目录（不能是条目根目录，不能是自身）
+- 目录不存在会自动创建；任一内容与目标同名则整体拒绝
+- 空条目会被拒绝
+- **此操作不可逆**，Console 会在确认弹窗里写明原条目将被移除
 
 ### 目录身份与旧链接
 
@@ -408,15 +422,15 @@ DELETE /webdav/<资料库>/<条目>         下架整个条目（清单移除 + 
 node scripts/tree2-preserve-folder-ids.mjs online-2026.json scanned-2026.json ready-2026.json
 ```
 
-输入使用同一届的最新线上清单与重扫结果，输出是新文件。
+输入使用同一资料库的最新线上清单与重扫结果，输出是新文件。
 
-如果离线整理中删除并同名重建了集合或目录，重复使用 `--new "集合名/子目录名"` 标记对应路径（集合根目录直接用集合名）。标记的目录及其子目录会获得新 ID。**发布前核对线上快照仍是最新版本**，避免覆盖重扫期间的新变更。
+如果离线整理中删除并同名重建了条目或目录，重复使用 `--new "条目名/子目录名"` 标记对应路径（条目根目录直接用条目名）。标记的目录及其子目录会获得新 ID。**发布前核对线上快照仍是最新版本**，避免覆盖重扫期间的新变更。
 
 ---
 
 ## 入库订阅
 
-文件入库（管理上传 / WebDAV 写入）后，把事件推给一个**外部服务**，典型用途是让它往群里发通知。推送**默认关闭**，不配置就完全空转，不影响上传本身。
+文件入库（管理上传）后，把事件推给一个**外部服务**，典型用途是让它往群里发通知。推送**默认关闭**，不配置就完全空转，不影响上传本身。
 
 ### 数据流
 
@@ -466,7 +480,7 @@ Content-Type: application/json
 | `itemId` | 条目的稳定 `folderId`，**优先用它定位条目** |
 | `item` | 条目名（`folderId` 缺失时的回退） |
 | `name` | 文件名，已截断 300 字并去掉控制字符 |
-| `origin` | `staff`（管理上传）或 `guest`（WebDAV 写入） |
+| `origin` | `staff`（管理上传）；`guest` 为历史 WebDAV 写入事件（WebDAV 现已只读） |
 
 > ⚠️ `f02a49b` 之前的历史事件用的是 `group` / `batchId` / `batch`。
 > 外部消费方（如 eea-bot）应同时认两套字段名，`data/update-outbox/` 里可能还压着旧事件。
@@ -613,7 +627,7 @@ journalctl -u tree2 -n 100 --no-pager | grep 'tree2'
 ### 模块边界
 
 推送逻辑单独放在 `scripts/tree2-ingest-push.mjs`，`tree2-files-server.mjs` 只注入依赖、启轮询，
-不参与队列和发送细节。`tree2-webdav.mjs` 通过主服务注入的 `ingestPush` 共用同一个队列。
+不参与队列和发送细节。WebDAV 自 2026-12-09 起只读，不再写入资料，也就不产生入库事件。
 
 ```js
 import { createIngestPush, readUpdateCredentials, resolveUpdateEndpoint, updateLabel } from './tree2-ingest-push.mjs';
@@ -644,7 +658,7 @@ push.start();                                                             // 服
 
 ## 删除语义
 
-`POST /api/tree2/remove` 从清单移除条目后，会检查所有届的清单及 audio-map / share-map / shares 是否仍引用该内容（按 sha256）：
+`POST /api/tree2/remove` 从清单移除条目后，会检查所有资料库的清单及 audio-map / share-map / shares 是否仍引用该内容（按 sha256）：
 
 - **零引用** → 连 `objects/` 里的文件本体一起删除，响应里返回 `deletedObjects`
 - **仍被引用** → 保留（内容寻址去重，可能被别的条目/分享使用）
@@ -699,10 +713,10 @@ public/tree2/data/
 | `PORT` | 服务端口（默认 8787） |
 | `TREE2_HOST` | 监听地址 |
 | `TREE2_ICP` | 页脚 ICP 备案号，留空不显示 |
-| `TREE2_TOKEN` / `TREE2_WEBDAV_TOKEN` | 管理员令牌 / WebDAV 管理员口令 |
-| `TREE2_CUSTOMER_TOKEN` | 顾客口令 |
-| `TREE2_VISITOR_TOKEN` | 访客口令 |
-| `TREE2_ADMIN_USER` / `TREE2_WEBDAV_USER` / `TREE2_CUSTOMER_USER` / `TREE2_VISITOR_USER` | WebDAV 各角色用户名（可选；不配则用户名随意、口令决定角色） |
+| `TREE2_TOKEN` | HTTP API 写口令（Console / 机器人 / 管理接口）；不用于 WebDAV |
+| `TREE2_VISITOR_TOKEN` | WebDAV 只读口令（Basic 密码或 Bearer） |
+| `TREE2_VISITOR_USER` | WebDAV Basic 用户名（可选；不配则用户名随意） |
+| `TREE2_WEBDAV_CACHE_MB` | WebDAV 随机读缓存容量（MB，默认 512；设 0 关闭） |
 | `TREE2_ALLOW_ORIGIN` | CORS 允许来源 |
 | `TREE2_DATA` | 运行时数据目录（日志、分享映射等） |
 | `TREE2_STORE` | 对象库目录 |
@@ -730,7 +744,7 @@ npm run check     # node --check scripts/tree2-files-server.mjs
 
 其中影响较大的几条：
 
-- 并发切届会混合不同届的数据（复现）
+- 并发切换资料库会混合不同资料库的数据（复现）
 - 拼音搜索左右两栏结果不一致（复现）
 - 长期停留的标签页可能一直使用旧清单
 - 入库查询失败被显示成「未入库」

@@ -61,7 +61,8 @@ async function seedPreview() {
 function printLinks(port) {
   const local = `http://127.0.0.1:${port}`;
   console.log(`本地示例    ${local}/tree2/index.html?api=reset`);
-  console.log(`WebDAV      ${local}/webdav/（用户任意，密码 ${token}）`);
+  console.log(`WebDAV 只读 ${local}/webdav/（${process.env.TREE2_VISITOR_TOKEN ? '用 TREE2_VISITOR_TOKEN' : '本地未配访客口令，可直接浏览'}）`);
+  console.log(`管理 API    口令 ${token}`);
 }
 
 async function existingPreview(port) {
