@@ -373,8 +373,10 @@ async function word(box, blob, note, isCurrent) {
   try { await document.fonts?.ready; } catch { /* 不支持 Font Loading API */ }
   if (!isCurrent()) return;
   sanitize(host);
+  expandVmlTextboxes(host);
   inlineVmlPictures(host);
   paginateDocx(host);
+  numberPages(host);
   fitWidth(host, host.querySelector('.docx-wrapper'));
   // 有些卷子正文是图片/文本框，docx-preview 渲染出来是空白页；给个提示比静默空白好
   const text = (host.textContent || '').trim();
@@ -403,6 +405,102 @@ function inlineVmlPictures(host) {
 }
 
 /**
+ * docx-preview 的 VML 文本框（w:txbxContent，页脚页码、图注常用）会生成
+ * <svg><image><foreignObject>…</foreignObject></image></svg>；foreignObject 不能放在
+ * <image> 里，浏览器整块不画。这里把文本框里的 HTML 提到正常文档流里。
+ */
+function expandVmlTextboxes(host) {
+  const groups = new Map();
+  host.querySelectorAll('.docx-wrapper svg').forEach((svg) => {
+    if (!svg.querySelector('foreignObject')) return;
+    const p = svg.closest('p');
+    if (!p) return;
+    if (!groups.has(p)) groups.set(p, []);
+    groups.get(p).push(svg);
+  });
+
+  const textboxSpan = (svg, removeForeignObjects) => {
+    const span = document.createElement('span');
+    span.style.display = 'inline-block';
+    for (const fo of [...svg.querySelectorAll('foreignObject')]) {
+      for (const child of fo.childNodes) {
+        const node = child.cloneNode(true);
+        if (node.nodeType === 1 && node.localName === 'p') {
+          if (span.childNodes.length) span.appendChild(document.createElement('br'));
+          while (node.firstChild) span.appendChild(node.firstChild);
+        } else {
+          span.appendChild(node);
+        }
+      }
+      if (removeForeignObjects) fo.remove();
+    }
+    return span;
+  };
+
+  for (const [p, svgs] of groups) {
+    const nodes = [];
+    for (const svg of svgs) {
+      for (const fo of svg.querySelectorAll('foreignObject')) {
+        for (const child of fo.childNodes) nodes.push(child.cloneNode(true));
+      }
+    }
+    if (!nodes.length) continue;
+
+    // 这个段落里除了 VML 形状之外还有内容吗？形状里还带真正的图片吗？
+    const probe = p.cloneNode(true);
+    probe.querySelectorAll('svg').forEach((el) => el.remove());
+    const hasOther = Boolean((probe.textContent || '').trim()) || Boolean(probe.querySelector('img, table, object'));
+    const hasGraphics = svgs.some((svg) =>
+      [...svg.querySelectorAll('image, path, rect, circle, ellipse, line, polyline, polygon')].some((el) =>
+        el.localName === 'image' ? Boolean(el.getAttribute('href')) : true,
+      ),
+    );
+
+    if (!hasOther && !hasGraphics) {
+      const frag = document.createDocumentFragment();
+      for (const n of nodes) frag.appendChild(n);
+      p.replaceWith(frag);
+      continue;
+    }
+
+    // 段落里还有别的内容，或者形状还画了图：保留原段落，只把框内文字放到框后面
+    for (const svg of svgs) {
+      const span = textboxSpan(svg, true);
+      if (!span.childNodes.length) continue;
+      const holder = svg.parentElement?.localName === 'div' ? svg.parentElement : svg;
+      holder.after(span);
+    }
+  }
+}
+
+/**
+ * 把页眉、页脚从 flex 正文流里拿出来，按它们在 Word 里距页顶/页底的位置绝对定位。
+ * docx-preview 会把页眉里的浮动水印图当成普通行内内容，算进页高，结果把正文往下顶
+ * 并让每页少掉几十像素；页脚页码同理。钉在页边距里后，正文才有完整的页面高度，
+ * 页数也才对得上原 Word。
+ */
+function pinHeaderFooter(section) {
+  const style = getComputedStyle(section);
+  if (style.position === 'static') section.style.position = 'relative';
+  const s = section.getBoundingClientRect();
+  // 先把位置都量完再改样式：把页眉移出文档流会让 section 高度立刻变，再量页脚就会多算一截
+  const items = [...section.querySelectorAll(':scope > header, :scope > footer')].map((el) => {
+    const r = el.getBoundingClientRect();
+    return { el, header: el.localName === 'header', top: r.top - s.top, bottom: s.bottom - r.bottom };
+  });
+  for (const { el, header, top, bottom } of items) {
+    el.style.position = 'absolute';
+    el.style.left = `${parseFloat(style.paddingLeft)}px`;
+    el.style.right = `${parseFloat(style.paddingRight)}px`;
+    el.style.marginTop = '0';
+    el.style.marginBottom = '0';
+    el.style.width = 'auto';
+    if (header) el.style.top = `${top}px`;
+    else el.style.bottom = `${bottom}px`;
+  }
+}
+
+/**
  * Word 里没有保存分页（WPS 导出的 docx 常常没有 w:lastRenderedPageBreak），
  * docx-preview 只能把整篇排成一张无限长的 A4 宽度纸。这里按 docx-preview 给出的
  * 页面高度，把正文重新切成一张一张的页：页眉、页脚、页面宽度和内边距都保留，
@@ -412,7 +510,10 @@ function inlineVmlPictures(host) {
 function paginateDocx(host) {
   const wrapper = host.querySelector('.docx-wrapper');
   if (!wrapper) return;
-  for (const section of [...wrapper.querySelectorAll(':scope > section.docx')]) paginateSection(section);
+  for (const section of [...wrapper.querySelectorAll(':scope > section.docx')]) {
+    pinHeaderFooter(section);
+    paginateSection(section);
+  }
 }
 
 function paginateSection(section) {
@@ -482,6 +583,51 @@ function paginateSection(section) {
   for (const note of notes) {
     if (footer) page.insertBefore(note, footer);
     else page.appendChild(note);
+  }
+}
+
+/**
+ * 分页后把页眉、页脚里的「第 X 页」「共 N 页」改成真实页码。
+ * docx-preview 读到的是 Word 保存字段时缓存的数字，克隆到每一页都会是第 1 页。
+ */
+function numberPages(host) {
+  const wrapper = host.querySelector('.docx-wrapper');
+  if (!wrapper) return;
+  const pages = [...wrapper.querySelectorAll(':scope > section.docx')];
+  pages.forEach((page, i) => {
+    const footer = page.querySelector(':scope > footer');
+    const header = page.querySelector(':scope > header');
+    if (footer) updatePageFields(footer, i + 1, pages.length);
+    if (header) updatePageFields(header, i + 1, pages.length);
+  });
+}
+
+function updatePageFields(root, pageNumber, pageCount) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const items = [];
+  let text = '';
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    items.push({ node: n, start: text.length, end: text.length + n.nodeValue.length });
+    text += n.nodeValue;
+  }
+  const edits = [];
+  const add = (re, value) => {
+    for (const m of text.matchAll(re)) {
+      const start = m.index + m[1].length;
+      edits.push({ start, end: start + m[2].length, value: String(value) });
+    }
+  };
+  add(/(第\s*)(\d+)(\s*页)/g, pageNumber);
+  add(/(共\s*)(\d+)(\s*页)/g, pageCount);
+  add(/(总\s*)(\d+)(\s*页)/g, pageCount);
+  edits.sort((a, b) => b.start - a.start);
+  for (const e of edits) {
+    const hit = items.find((it) => it.start <= e.start && it.end >= e.end);
+    if (!hit) continue; // 数字被拆在多个文本节点里，不改，避免误伤
+    const v = hit.node.nodeValue;
+    const a = e.start - hit.start;
+    const b = e.end - hit.start;
+    hit.node.nodeValue = v.slice(0, a) + e.value + v.slice(b);
   }
 }
 
