@@ -143,7 +143,7 @@ storage/tree2/
 | GET | `/api/tree2/collections/:collection/index?expand=folder` | 同上，但把**条目下的 folder** 摊平成独立条目（见下） |
 | GET | `/api/tree2/collections/:collection/matrix` | 学科覆盖矩阵：每条目 × 每科目的 [试卷/答案/听力] 三位标记 |
 | GET | `/api/tree2/collections/:collection/items/:id` | 单个条目子树；`:id` 接受 **folderId 或条目名** |
-| GET | `/api/tree2/search/:collection?q=` | 站内搜索（文件名 + 拼音首字母链） |
+| GET | `/api/tree2/search/:collection?q=&kind=` | 站内搜索（文件名 + 拼音首字母链）；`kind` 按文件类型过滤，二者至少给一个 |
 
 > ⚠️ `collections.json` 只在**构建时**生成，之后上传/删除/建 folder 都不会回写它，
 > 里面的 `items` / `files` 是构建那一刻的快照（实测 2026-12-10：它写 21 条目 / 406 文件，

@@ -769,6 +769,43 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal((await api('search/9999?q=a')).status, 404);
   });
 
+  await t.test('server search: kind filter works without q and prunes both kinds/paths', async () => {
+    const collection = '2037';
+    const f = (n, s, h, k, e, p = '') => ({ t: 'f', n, s, h, k, e, p });
+    await writeFile(join(data, collection + '.json'), JSON.stringify({ items: [
+      { name: 'K1 类型筛选', section: 'K', type: '月考', tree: { n: 'K1 类型筛选', t: 'd', p: 'lx', c: [
+        { t: 'd', n: '数学', p: 'sx', c: [
+          f('数学试卷.pdf', 1, '1'.repeat(64), '11/' + '1'.repeat(64) + '.pdf', '.pdf', 'sjs'),
+          f('数学答案.docx', 2, '2'.repeat(64), '22/' + '2'.repeat(64) + '.docx', '.docx', 'sxda'),
+        ] },
+        f('英语听力.mp3', 3, '3'.repeat(64), '33/' + '3'.repeat(64) + '.mp3', '.mp3', 'yytl'),
+      ] } },
+      { name: 'K2 另一组', section: 'K', type: '月考', tree: { n: 'K2 另一组', t: 'd', p: 'lz', c: [
+        f('语文答案.docx', 4, '4'.repeat(64), '44/' + '4'.repeat(64) + '.docx', '.docx', 'ywda'),
+      ] } },
+    ] }));
+
+    const pdf = await api(`search/${collection}?kind=pdf`);
+    assert.equal(pdf.status, 200);
+    assert.equal(pdf.body.kind, 'pdf');
+    assert.equal(pdf.body.total, 1);
+    assert.equal(pdf.body.items.length, 1);
+    assert.equal(pdf.body.items[0].tree.c[0].c[0].n, '数学试卷.pdf');
+
+    const docx = await api(`search/${collection}?kind=docx`);
+    assert.equal(docx.status, 200);
+    assert.equal(docx.body.total, 2, '跨两个未展开条目也能筛出 docx');
+    assert.deepEqual(docx.body.items.map((x) => x.name), ['K1 类型筛选', 'K2 另一组']);
+
+    const both = await api(`search/${collection}?q=${encodeURIComponent('数学')}&kind=docx`);
+    assert.equal(both.status, 200);
+    assert.equal(both.body.total, 1);
+    assert.equal(both.body.items[0].tree.c[0].n, '数学');
+
+    assert.equal((await api(`search/${collection}?kind=word`)).status, 400);
+    assert.equal((await api(`search/${collection}?q=&kind=`)).status, 400);
+  });
+
   await t.test('favorites resolve: keys across items without full manifests', async () => {
     const collection = '2036';
     const key1 = '11/' + '1'.repeat(64) + '.pdf';

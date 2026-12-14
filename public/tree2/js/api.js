@@ -191,9 +191,16 @@ export async function loadItem(collection, folderId) {
   return data;
 }
 
-/** 服务端搜索：按文件名/路径拼音链匹配，返回剪枝后的集合子树（前端合并渲染）。 */
-export async function searchCollection(collection, q) {
-  return request(`/api/tree2/search/${encodeURIComponent(collection)}?q=${encodeURIComponent(q)}`);
+/**
+ * 服务端搜索：按文件名/路径拼音链匹配，返回剪枝后的集合子树（前端合并渲染）。
+ * kind 可按文件类型过滤；q 和 kind 至少给一个（类型筛选也走这个接口，
+ * 否则懒加载下只靠已展开的子树，未加载的集合会漏掉）。
+ */
+export async function searchCollection(collection, q, kind = '') {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (kind) params.set('kind', kind);
+  return request(`/api/tree2/search/${encodeURIComponent(collection)}?${params}`);
 }
 
 /** 收藏反查：把本浏览器收藏的内容 key 批量换成文件元数据（服务端扫清单，响应只有命中条目）。 */

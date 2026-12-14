@@ -536,6 +536,7 @@ function kindOf(name) {
   if (e === 'ppt' || e === 'pps') return 'legacy-ppt';
   return 'other';
 }
+const T2_KINDS = new Set(['pdf', 'docx', 'sheet', 'slides', 'image', 'audio', 'text', 'archive', 'legacy-doc', 'legacy-ppt', 'other']);
 
 /** 统计整份清单里各类型的文件数（现算，不读 manifest.kinds 的陈旧快照）。 */
 function countKinds(manifest) {
@@ -948,12 +949,15 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/items\/([^/]+)$/, async (req,
 });
 
 // 全局搜索：在服务端按「文件名 / 路径拼音链」匹配，返回剪枝后的集合子树。
-// 前端把剪枝子树合并进当前索引即可渲染，不再回退整份清单。q 为空 => 400。
+// 前端把剪枝子树合并进当前索引即可渲染，不再回退整份清单。
+// kind 可按类型过滤（可单独用，也可与 q 组合）；q 和 kind 至少给一个。
 route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, collection], url) => {
   requireRead(req);
   const id = safeCollection(collection);
   const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-  if (!q) throw new HttpError(400, '搜索词不能为空');
+  const kind = (url.searchParams.get('kind') || '').trim().toLowerCase();
+  if (!q && !kind) throw new HttpError(400, '搜索词不能为空');
+  if (kind && !T2_KINDS.has(kind)) throw new HttpError(400, '文件类型不合法');
   const manifest = await readManifestFile(id).catch((error) => {
     if (error.code === 'ENOENT') throw new HttpError(404, '该分组的清单还没生成');
     throw error;
@@ -972,8 +976,9 @@ route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, collection],
           if (sub.c.length) out.c.push(sub);
         } else {
           const filePy = here + (c.p || '');
-          const hit = c.n.toLowerCase().includes(q) || filePy.includes(q);
-          if (!hit) continue;
+          const matchesKind = !kind || kindOf(c.n) === kind;
+          const matchesQ = !q || c.n.toLowerCase().includes(q) || filePy.includes(q);
+          if (!matchesKind || !matchesQ) continue;
           total++;
           out.c.push({ n: c.n, t: 'f', s: c.s || 0, h: c.h, k: c.k, e: c.e || '', w: c.w || '', p: c.p || '', o: objects.has(c.k) ? 1 : 0 });
         }
@@ -984,7 +989,7 @@ route('GET', /^\/api\/tree2\/search\/([^/]+)$/, async (req, res, [, collection],
     const tree = walk(root, '');
     if (tree.c.length) items.push({ name: b.name, section: b.section, type: b.type, date: b.date, files: tree.c.length, folderId: root.folderId, tree });
   }
-  json(res, 200, { collection: id, q, total, items }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
+  json(res, 200, { collection: id, q, kind, total, items }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
 
 // 收藏夹反查：收藏只存内容 key（本浏览器 localStorage），打开收藏夹时前端把 key 批量发来，

@@ -6,7 +6,7 @@
 //   * 在线状态来自 /api/tree2/storage：有真实字节的文件才能预览/下载，其余走网盘兜底。
 
 // 版本号：改动这三个文件时同步递增，让浏览器一定拿到新的（见 index.html 里的 ?v=）。
-import { listCollections, loadCollectionIndex, loadItem, searchCollection, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261130-fav';
+import { listCollections, loadCollectionIndex, loadItem, searchCollection, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261214-kindfilter';
 import { kindOf, canRender, extOf, render, disposePdf, disposeWord } from './preview.js?v=20261214-word-pages4';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -323,27 +323,33 @@ async function ensureItem(itemNode) {
 
 const searchInFlight = new Map();
 
-/** 服务端搜索：把返回的剪枝集合子树合并进当前索引，左树/右侧都只显示命中内容。 */
-async function ensureSearch(collection, q) {
-  // 同一个词已合并过就不再请求（打字防抖后连续 renderAll 会重复进来）
-  if (state.manifest.searchMerged && state.manifest.searchQ === q) return;
-  // 同词并发去重：上一次请求还没回来时，后续 renderAll 共用同一个 promise
-  const key = `${collection}/${q}`;
+/**
+ * 服务端过滤：按关键词 q 和/或文件类型 kind 返回剪枝集合子树，合并进当前索引。
+ * 类型筛选也必须走这里：轻量索引里未展开过的集合只有计数、没有子树，
+ * 只在本地匹配的话，没点开过的集合里的同类型文件会全部漏掉。
+ */
+async function ensureSearch(collection, q, kind) {
+  // 同一个筛选条件已合并过就不再请求（打字防抖后连续 renderAll 会重复进来）
+  if (state.manifest.searchMerged && state.manifest.searchQ === q && (state.manifest.searchK || '') === kind) return;
+  // 同条件并发去重：上一次请求还没回来时，后续 renderAll 共用同一个 promise
+  const key = `${collection}\0${q}\0${kind}`;
   const pending = searchInFlight.get(key);
   if (pending) return pending;
   const task = (async () => {
-    const data = await searchCollection(collection, q);
-    // 请求期间可能已经切到别的分组：那时 state.manifest 是另一份索引，
+    const data = await searchCollection(collection, q, kind);
+    // 请求期间可能已经切到别的分组或改了筛选条件：那时 state.manifest 是另一份索引，
     // 把这些集合的剪枝结果写进去会把旧分组的命中混进新分组的目录树。
     if (String(state.query.s) !== String(collection) || !state.manifest) return;
+    if (String(state.query.q || '') !== String(q || '') || (state.query.k || '') !== (kind || '')) return;
     for (const b of state.manifest.items) {
-      // 无条件暂存现状（含还没懒加载、tree.c 为 undefined 的集合），退出搜索时原样还原
-      b.treeStash = b.tree.c;
+      // 条件变化时别覆盖进入筛选前保存的原始子树（否则退出筛选会还原成上一次的剪枝结果）
+      if (!('treeStash' in b)) b.treeStash = b.tree.c;
       const sb = data.items.find((x) => x.name === b.name);
       b.tree.c = sb ? sb.tree.c : undefined;
     }
     state.manifest.searchMerged = true;
     state.manifest.searchQ = q;
+    state.manifest.searchK = kind || '';
   })();
   searchInFlight.set(key, task);
   try {
@@ -364,6 +370,7 @@ function restoreSearch() {
   }
   state.manifest.searchMerged = false;
   state.manifest.searchQ = '';
+  state.manifest.searchK = '';
 }
 
 // ---------------------------------------------------------------- 路由
@@ -1759,10 +1766,11 @@ async function renderAll() {
   if (search && document.activeElement !== search) search.value = state.query.q;
   renderGroups(); // 顶部分组按钮的高亮（aria-current）也要跟着当前分组走
   try {
-    // 懒加载的路由分派：搜索走服务端搜索接口（剪枝结果合并进索引）；
+    // 懒加载的路由分派：搜索/类型筛选走服务端剪枝接口（结果合并进索引）；
     // 文件/目录深链只要对应集合；集合找不到（旧链接、已改名）时各视图自己回首页，不再拉整份清单。
-    if (!state.query.q && state.manifest && state.manifest.searchMerged) restoreSearch();
-    if (state.query.q) await ensureSearch(state.query.s, state.query.q);
+    const filtering = Boolean(state.query.q || state.query.k);
+    if (!filtering && state.manifest && state.manifest.searchMerged) restoreSearch();
+    if (filtering) await ensureSearch(state.query.s, state.query.q, state.query.k);
     else if (state.query.f) {
       const fparts = seg(state.query.f);
       const fb = itemByName(fparts[0]);
