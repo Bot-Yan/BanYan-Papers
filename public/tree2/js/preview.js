@@ -457,8 +457,13 @@ function expandVmlTextboxes(host) {
     );
 
     if (!hasOther && !hasGraphics) {
+      // 文本框在 Word 里是水平居中的（如页脚页码），换成普通段落后要把对齐方式补回来
+      const centered = svgs.some((svg) => /mso-position-horizontal\s*:\s*center/i.test(svg.getAttribute('style') || ''));
       const frag = document.createDocumentFragment();
-      for (const n of nodes) frag.appendChild(n);
+      for (const n of nodes) {
+        if (centered && n.nodeType === 1) n.style.textAlign = 'center';
+        frag.appendChild(n);
+      }
       p.replaceWith(frag);
       continue;
     }
