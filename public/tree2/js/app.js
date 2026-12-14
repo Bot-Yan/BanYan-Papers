@@ -41,7 +41,8 @@ const state = {
   collection: null, // 当前分组的元数据（collections.json 里的一条）
   manifest: null, // 当前分组的轻量索引（集合树按需懒加载，搜索/收藏时才拉全量）
   fullLoaded: null, // 已拉过整份清单的分组（搜索/收藏/文件深链用）
-  query: { s: '2026', p: '', q: '', k: '', fav: '' },
+  // 初始为空：真实值由 readUrl() 从地址栏 / 上次浏览记忆里取，不写死某个资料库
+  query: { s: '', p: '', q: '', k: '', fav: '' },
   open: new Set(), // 展开中的目录路径
   sort: pref.get('sort', 'date') === 'tree' ? 'date' : pref.get('sort', 'date'), // date | name | size
   filters: { section: pref.get('section', ''), kind: pref.get('kind', '') },
@@ -73,6 +74,32 @@ const extBadge = (name) => {
   const e = extOf(name);
   return (e ? e.slice(0, 4) : '?').toUpperCase();
 };
+
+/**
+ * 考试简称兜底：后端 /index 的 items[].abbr 已算好；这里只在旧缓存/异常时自算，
+ * 规则与服务端 examAbbrOf 一致：
+ *   D3福高12月（2026.12）福州高级中学2027届高三12月月考 → 福高12月
+ */
+function examAbbr(name) {
+  const s = String(name || '').trim();
+  const rest = s.replace(/^[A-HZ]\d+\s*/, '').replace(/^Z(?=[【\u4e00-\u9fa5])/, '').trim();
+  const byDate = /^(.*?)[（(]\s*\d{4}\s*[.\-/年]\s*\d{1,2}[^（）()]{0,24}[）)]/.exec(rest);
+  if (byDate && byDate[1].trim()) return byDate[1].trim();
+  const byYear = /^(.*?)(?=\d{4}届)/.exec(rest);
+  if (byYear && byYear[1].trim()) return byYear[1].trim();
+  return rest || s;
+}
+
+/** 某阶段的考试简称列表（阶段页标题行 / 首页阶段卡片共用）。 */
+const sectionAbbrs = (items) => items.map((b) => b.abbr || examAbbr(b.name)).filter(Boolean);
+
+/** 资料库卡片的统计行：数字来自接口现算值，单位文案留在前端（不再读 JSON 里会过期的 subtitle）。 */
+function collectionMetaLine(s) {
+  const parts = [];
+  if (s.desc) parts.push(s.desc);
+  parts.push(`${s.items ?? 0} 场考试`, `${s.files ?? 0} 个文件`, fmtSize(s.bytes || 0));
+  return parts.join(' · ');
+}
 
 /**
  * 文件列表左侧的类型图标（SVG）：一张带折角的“纸”，下半压一条色带写扩展名，
@@ -159,7 +186,6 @@ function sectionNode(s) {
     n: `${s} · ${meta.name || ''}`.trim(),
     t: 'd',
     section: s,
-    note: meta.note || '',
     // 子节点是批次根，把 files 一并挂上去：懒加载时前端要靠它显示数量
     c: items.map((b) => ({ ...b.tree, files: b.files, online: b.online })),
   };
@@ -574,7 +600,7 @@ function renderSiteHome() {
       <a class="t2-group-card" href="/?s=${esc(s.id)}" data-s="${esc(s.id)}">
         <div class="t2-group-top"><span>备考资料</span><span aria-hidden="true">↗</span></div>
         <h3>${esc(s.title || String(s.id))}</h3>
-        <p>${esc(s.subtitle || `${s.files || 0} 个文件 · ${fmtSize(s.bytes || 0)}`)}</p>
+        <p>${esc(collectionMetaLine(s))}</p>
         <span class="t2-group-go">查看资料目录 →</span>
       </a>`,
     )
@@ -974,6 +1000,7 @@ function renderSection(main, path, node) {
   const items = state.manifest.items.filter((b) => b.section === s);
   const files = items.reduce((n, b) => n + (b.files || 0), 0);
   const bytes = items.reduce((n, b) => n + (b.bytes || 0), 0);
+  const abbrs = sectionAbbrs(items);
   const trail = crumbTrail(path);
 
   main.innerHTML = `
@@ -982,7 +1009,7 @@ function renderSection(main, path, node) {
         <a href="#" data-crumb="">${esc(state.manifest.title)}</a>${trail.map((c) => ` / <a href="#" data-crumb="${esc(c.path)}">${esc(c.label)}</a>`).join('')}
       </div>
       <h1 class="t2-title">${esc(s)} · ${esc(meta.name || '')} <em>${items.length}</em></h1>
-      <p class="t2-deck">${items.length} 场考试 · ${files} 条资料 · ${fmtSize(bytes)}${meta.note ? ` · ${esc(meta.note)}` : ''}</p>
+      <p class="t2-deck">${items.length} 场考试 · ${files} 条资料 · ${fmtSize(bytes)}${abbrs.length ? ` · ${esc(abbrs.join('、'))}` : ''}</p>
     </section>
     <div class="t2-bar">
       <button class="t2-btn" type="button" data-act="crumb" data-to="">↑ 上一级（${esc(state.manifest.title)}）</button>
@@ -1138,11 +1165,12 @@ function renderHome(main) {
         ${Object.entries(bySection)
           .map(([section, n]) => {
             const meta = sections[section] || { name: section };
+            const abbrs = sectionAbbrs(state.manifest.items.filter((b) => b.section === section));
             // 阶段下只有一个集合时，卡片直接写集合名，不重复「A · 八月·开学考」那套
             const title = n === 1
               ? (meta.name || section)
               : `${section} · ${meta.name || ''}`.trim();
-            return `<div class="t2-tile" data-section="${esc(section)}"><h4>${esc(title)}</h4><p>${n} 批 · ${esc(meta.note || '')}</p></div>`;
+            return `<div class="t2-tile" data-section="${esc(section)}"><h4>${esc(title)}</h4><p>${n} 批${abbrs.length ? ` · ${esc(abbrs.join('、'))}` : ''}</p></div>`;
           })
           .join('')}
       </div>

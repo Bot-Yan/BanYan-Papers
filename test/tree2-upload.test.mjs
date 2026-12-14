@@ -671,6 +671,47 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     assert.equal(meta.files, 3, 'files 要按真实清单现算，不用 collections.json 的 0');
     assert.equal(meta.bytes, 60, 'bytes 要按真实清单现算');
     assert.equal(meta.title, '现算测试', '标题取清单里的真值');
+    assert.equal(meta.subtitle, undefined, 'subtitle 不再回传（陈旧数字），展示串由前端用现算值拼');
+  });
+
+  await t.test('items[].abbr 现算；kinds 不回退到清单独拍（2026-12-14）', async () => {
+    const collection = 'abbrcheck';
+    const f = (n, s) => ({ t: 'f', n, s, h: 'b'.repeat(64), k: `bb/${'b'.repeat(64)}.pdf`, e: '.pdf', w: '2026-11-30' });
+    await writeFile(join(data, collection + '.json'), JSON.stringify({
+      schema: 'tree2/2', collection, title: '简称测试',
+      sections: { D: { name: '十二月·月考' } },
+      // 清单里的 kinds 故意写成过期的 999（构建时的快照），索引必须现算覆盖
+      kinds: { pdf: 999 },
+      items: [
+        { name: 'D3福高12月（2026.12）福州高级中学2027届高三12月月考', section: 'D',
+          tree: { n: 'D3福高12月（2026.12）福州高级中学2027届高三12月月考', t: 'd', folderId: '1', c: [f('数学试卷.pdf', 10)] } },
+        { name: '安徽A10联盟2027届高三11月期中质量检测', section: '省外',
+          tree: { n: '安徽A10联盟2027届高三11月期中质量检测', t: 'd', folderId: '2', c: [f('语文试卷.pdf', 20)] } },
+        { name: 'T8联考（2025.12）~2026届高三年级12月质量联合测评（语数英）T8联盟 命', section: '省外',
+          tree: { n: 'T8联考（2025.12）~2026届高三12月质量联合测评', t: 'd', folderId: '3', c: [] } },
+        { name: 'Z【英语】湖北华中师大附中2027届高三第一学期期中考', section: 'Z',
+          tree: { n: 'Z【英语】湖北华中师大附中2027届高三第一学期期中考', t: 'd', folderId: '4', c: [] } },
+      ],
+    }));
+
+    const idx = await api(`collections/${collection}/index`);
+    assert.equal(idx.status, 200, JSON.stringify(idx.body));
+    const byName = new Map(idx.body.items.map((x) => [x.name, x]));
+    const abbr = (n) => byName.get(n)?.abbr;
+
+    assert.equal(abbr('D3福高12月（2026.12）福州高级中学2027届高三12月月考'), '福高12月');
+    assert.equal(abbr('安徽A10联盟2027届高三11月期中质量检测'), '安徽A10联盟');
+    // T8 不是批次编号（批次只到 A-H / Z），不能被剥掉
+    assert.equal(abbr('T8联考（2025.12）~2026届高三年级12月质量联合测评（语数英）T8联盟 命'), 'T8联考');
+    assert.equal(abbr('Z【英语】湖北华中师大附中2027届高三第一学期期中考'), '【英语】湖北华中师大附中');
+
+    // kinds 按真实文件树现算，不读清单里过期的 999
+    assert.equal(idx.body.kinds.pdf, 2, `kinds.pdf 应现算为 2，实际 ${idx.body.kinds.pdf}`);
+
+    // 完整清单里的条目也带 abbr（供其它消费方直接使用）
+    const full = await api(`collections/${collection}`);
+    const fullItem = full.body.items.find((x) => x.name.startsWith('D3'));
+    assert.equal(fullItem.abbr, '福高12月');
   });
 
   await t.test('server search: pinyin chain, pruning, online flag, empty q, unknown collection', async () => {
@@ -866,16 +907,16 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
       schema: 'tree2/2', collection, title: '板块测试',
       sections: {}, items: [],
     }));
-    // 建板块定义
+    // 建板块定义（note 已废弃：阶段说明改由前端从条目简称现算）
     const created = await api('section', { method: 'POST', body: { collection, key: 'I', name: '十二月 · 期末', note: '期末季' } });
     assert.equal(created.status, 200);
     assert.equal(created.body.ok, true);
     assert.equal(created.body.created, true);
     assert.equal(created.body.key, 'I');
-    // 清单里应出现 sections.I
+    // 清单里应出现 sections.I（不再存 note）
     const manifest = await readManifest(collection);
     assert.equal(manifest.sections.I.name, '十二月 · 期末');
-    assert.equal(manifest.sections.I.note, '期末季');
+    assert.equal(manifest.sections.I.note, undefined, 'note 已废弃，不再存进清单');
     // 幂等：重复建同一 key 返回 created:false，不报错
     const again = await api('section', { method: 'POST', body: { collection, key: 'I', name: '改名字' } });
     assert.equal(again.status, 200);

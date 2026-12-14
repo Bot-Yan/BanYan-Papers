@@ -137,9 +137,9 @@ storage/tree2/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/tree2/collections` | 资料库列表。`items` / `files` / `bytes` / `title` **按各集合真实清单现算**，不读 `collections.json` 里的陈旧值 |
-| GET | `/api/tree2/collections/:collection` | 该资料库的完整清单 |
-| GET | `/api/tree2/collections/:collection/index` | 预计算的导航索引（含条目完成标记 `done`） |
+| GET | `/api/tree2/collections` | 资料库列表。`items` / `files` / `bytes` / `title` **按各集合真实清单现算**，不读 `collections.json` 里的陈旧值；`subtitle` 不再返回，前端用这三个数字拼展示行 |
+| GET | `/api/tree2/collections/:collection` | 该资料库的完整清单（条目带现算的 `abbr`） |
+| GET | `/api/tree2/collections/:collection/index` | 预计算的导航索引：条目完成标记 `done`、考试简称 `abbr`、`kinds`（按真实文件树现算） |
 | GET | `/api/tree2/collections/:collection/index?expand=folder` | 同上，但把**条目下的 folder** 摊平成独立条目（见下） |
 | GET | `/api/tree2/collections/:collection/matrix` | 学科覆盖矩阵：每条目 × 每科目的 [试卷/答案/听力] 三位标记 |
 | GET | `/api/tree2/collections/:collection/items/:id` | 单个条目子树；`:id` 接受 **folderId 或条目名** |
@@ -147,7 +147,22 @@ storage/tree2/
 
 > ⚠️ `collections.json` 只在**构建时**生成，之后上传/删除/建 folder 都不会回写它，
 > 里面的 `items` / `files` 是构建那一刻的快照（实测 2026-12-10：它写 21 条目 / 406 文件，
-> 实时 index 是 23 / 423）。它现在只用来提供「有哪些资料库」，数字一律由接口现算。
+> 实时 index 是 23 / 423）。它现在只用来提供「有哪些资料库」（`id` / `title` / `desc` /
+> `manifest` / `updatedAt`），数字一律由接口现算；清单里的 `subtitle` 与 `items/files/bytes`
+> 即使残留也不回传、不采信。
+
+### 内容数据 / 现算值 / 页面文案的分工
+
+| 放哪 | 放什么 | 例子 |
+|---|---|---|
+| 后端清单 JSON（`data/<collection>.json`、`collections.json`） | **内容数据**：资料库标题与 `desc`、板块名、条目名、文件树与文件元数据 | `sections.D.name = "十二月·月考"`、`D3福高12月（2026.12）…` |
+| 后端接口现算（不写进 JSON，也不在页面里算） | **派生值**：`items/files/bytes`、`items[].abbr`（考试简称）、`done`、`online`、`kinds`、`recent` | `/index` 的 `abbr: "福高12月"`、`kinds.pdf` |
+| 前端（`public/tree2/`） | **界面**：布局、按钮、标签与单位文案、站点静态文案、格式化 | 「场考试 / 条资料 / 批」、`fmtSize`、站点标题/hero |
+
+- 清单里的 `sections[].note` 已移除：阶段说明改为从该阶段的条目名现算考试简称拼成
+  （`金科十二月、福九三校、福高12月、尖优生联考`），新建 / 改名条目自动跟上。
+- `collections.json` 只保留 `id/title/desc/manifest/updatedAt`；展示行由前端用接口返回的
+  `items/files/bytes` 拼，数字不会再过时。
 
 > **清单字段名**：`collections.json` 与 `<collection>.json` 用 `collection` / `sections` / `items`；
 > 每个 `items[]` 条目的板块字段是 `section`（不是 `stage`）。

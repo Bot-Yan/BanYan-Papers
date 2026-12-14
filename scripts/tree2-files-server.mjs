@@ -443,8 +443,11 @@ route('GET', /^\/api\/tree2\/collections$/, async (req, res) => {
       files += typeof b.files === 'number' ? b.files : countTreeFiles(b.tree);
       bytes += typeof b.bytes === 'number' ? b.bytes : sumTreeBytes(b.tree);
     }
+    // subtitle 是构建时写死的展示串（数字是当时的快照），不再回传；
+    // 展示文案由前端用现算的 items / files / bytes 拼（单位文案留在前端）。
+    const { subtitle: _staleSubtitle, ...rest } = meta;
     return {
-      ...meta,
+      ...rest,
       title: manifest.title || meta.title,
       items: items.length,
       files,
@@ -478,7 +481,11 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)$/, async (req, res, [, collect
       else if (c.k && objects.has(c.k)) c.o = 1;
     }
   };
-  for (const b of manifest.items || []) markOnline(b.tree || {});
+  for (const b of manifest.items || []) {
+    markOnline(b.tree || {});
+    // 派生字段：考试简称（不写回清单，见 examAbbrOf）
+    b.abbr = examAbbrOf(b.name);
+  }
   res.writeHead(200, { ...cors(req), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': cacheControl, ETag: etag });
   res.end(JSON.stringify(manifest));
 });
@@ -500,8 +507,78 @@ const T2_AUDIO_EXT = /\.(mp3|wav|m4a|aac|flac|ogg)$/i;
 const T2_DOC_EXT = /\.(pdf|doc|docx|wps|zip|rar|7z)$/i;
 const SECTION_ORDER = 'ABCDEFGHZ';
 
+// 文件类型归类，与前端 preview.js 的 kindOf 保持一致（首页的「X 份 PDF / X 份 Word」
+// 统计用）。这是**现算值**，不写进清单——清单里的 kinds 是构建时的快照，
+// 上传/删除后不会回写（实测 2027 的 kinds 合计 406 而实际 446 个文件）。
+const T2_WORD_EXT = new Set(['docx', 'docm', 'dotx']);
+const T2_SHEET_EXT = new Set(['xlsx', 'xlsm', 'xls', 'xlsb', 'ods', 'csv', 'tsv']);
+const T2_IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg', 'ico']);
+const T2_AUDIO_KIND_EXT = new Set(['mp3', 'wav', 'm4a', 'ogg', 'flac', 'aac']);
+const T2_TEXT_EXT = new Set([
+  'txt', 'md', 'markdown', 'json', 'xml', 'html', 'htm', 'css', 'js', 'ts',
+  'py', 'c', 'h', 'cpp', 'java', 'go', 'rs', 'sql', 'sh', 'ps1', 'ini', 'cfg',
+  'conf', 'yaml', 'yml', 'toml', 'log', 'tex', 'srt', 'csv', 'tsv',
+]);
+const T2_ARCHIVE_EXT = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz']);
+
+function kindOf(name) {
+  const m = /\.([^./\\]+)$/.exec(String(name || ''));
+  const e = (m ? m[1] : '').toLowerCase();
+  if (e === 'pdf') return 'pdf';
+  if (T2_WORD_EXT.has(e)) return 'docx';
+  if (T2_SHEET_EXT.has(e)) return 'sheet';
+  if (e === 'pptx' || e === 'ppsx' || e === 'pptm') return 'slides';
+  if (T2_IMAGE_EXT.has(e)) return 'image';
+  if (T2_AUDIO_KIND_EXT.has(e)) return 'audio';
+  if (T2_TEXT_EXT.has(e)) return 'text';
+  if (T2_ARCHIVE_EXT.has(e)) return 'archive';
+  if (e === 'doc' || e === 'dot' || e === 'wps') return 'legacy-doc';
+  if (e === 'ppt' || e === 'pps') return 'legacy-ppt';
+  return 'other';
+}
+
+/** 统计整份清单里各类型的文件数（现算，不读 manifest.kinds 的陈旧快照）。 */
+function countKinds(manifest) {
+  const out = {};
+  const walk = (n) => {
+    for (const c of n.c || []) {
+      if (c.t === 'd') walk(c);
+      else {
+        const k = kindOf(c.n);
+        out[k] = (out[k] || 0) + 1;
+      }
+    }
+  };
+  for (const b of manifest.items || []) walk(b.tree || {});
+  return out;
+}
+
 /** 集合根目录是否是省外卷（无字母前缀）。 */
 const isProvincial = (name) => !SECTION_ORDER.includes(String(name[0] || '').toUpperCase());
+
+/**
+ * 考试简称：从条目名现算，只用于展示（阶段页标题行、首页阶段卡片）。
+ *
+ * 条目名形如「批次编号 + 简称 + （日期） + 全名」：
+ *   D3福高12月（2026.12）福州高级中学2027届高三12月月考 → 福高12月
+ *   安徽天一大联考11月（2026.11） → 安徽天一大联考11月
+ * 没有日期括号时取到「20XX届」前面一段（安徽A10联盟2027届… → 安徽A10联盟）。
+ *
+ * ⚠️ 2026-12-14 站主：以前阶段说明写在清单的 sections[].note 里（从 2026 复制来的
+ * 静态文字，2027 的 D 还写着上一年的「六校联考、T8测评」）。改为从条目名现算，
+ * 条目增删改名都自动跟上，不再过期。**不写回清单**。
+ */
+const examAbbrOf = (name) => {
+  const s = String(name || '').trim();
+  // 批次编号：A1..H12 / Z（Z 常跟【学科】），不要误伤以字母开头的考试名（T8联考…）
+  const rest = s.replace(/^[A-HZ]\d+\s*/, '').replace(/^Z(?=[【\u4e00-\u9fa5])/, '').trim();
+  // 日期括号（允许区间，如（2026.3.30-4.1））
+  const byDate = /^(.*?)[（(]\s*\d{4}\s*[.\-/年]\s*\d{1,2}[^（）()]{0,24}[）)]/.exec(rest);
+  if (byDate && byDate[1].trim()) return byDate[1].trim();
+  const byYear = /^(.*?)(?=\d{4}届)/.exec(rest);
+  if (byYear && byYear[1].trim()) return byYear[1].trim();
+  return rest || s;
+};
 
 /**
  * 找出「合集型」集合里真正代表各场次的子目录。
@@ -690,6 +767,7 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
           name: sub.n,
           parentName: b.name,
           isFolder: true,
+          abbr: examAbbrOf(sub.n),
           section: b.section, type: b.type, date: b.date,
           files, dirs: (sub.c || []).filter((c) => c.t === 'd').length, bytes,
           subj: subCtx,
@@ -721,6 +799,7 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
           parentName: b.name,
           isFolder: false,
           directFiles: true,
+          abbr: examAbbrOf(b.name),
           section: b.section, type: b.type, date: b.date,
           files: ownFiles.length,
           dirs: 0,
@@ -739,6 +818,9 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
     walk(b.tree || {}, b.name);
     return [{
       name: b.name, section: b.section, type: b.type, date: b.date,
+      // 考试简称由条目名现算（见 examAbbrOf）；前端阶段页/阶段卡片直接显示，
+      // 不在清单里存（改条目名后自动变，不会像旧 note 那样停在上一年的内容）。
+      abbr: examAbbrOf(b.name),
       files: b.files, dirs: b.dirs, bytes: b.bytes, subj: b.subj || [],
       folderId: (b.tree || {}).folderId,
       tree: { n: b.name, t: 'd', folderId: (b.tree || {}).folderId, p: (b.tree || {}).p },
@@ -753,7 +835,7 @@ route('GET', /^\/api\/tree2\/collections\/([^/]+)\/index$/, async (req, res, [, 
   json(res, 200, {
     schema: manifest.schema, collection: manifest.collection, title: manifest.title,
     totals: { ...(manifest.totals || {}), online: onlineTotal },
-    sections: manifest.sections, kinds: manifest.kinds, generatedAt: manifest.generatedAt,
+    sections: manifest.sections, kinds: countKinds(manifest), generatedAt: manifest.generatedAt,
     items, recent,
   }, { 'Cache-Control': cfg.privateRead ? 'no-store' : 'no-cache' });
 });
@@ -2233,9 +2315,11 @@ route('POST', /^\/api\/tree2\/items$/, async (req, res) => {
 });
 
 // ---------------- 创建板块定义（admin） ----------------
-// POST /api/tree2/section { collection, key, name, note }
+// POST /api/tree2/section { collection, key, name }
 // 在清单的 sections 里登记一个板块（如「I · 十二月」）。只建定义，不建条目：
 // section 本身是虚拟分组，条目靠名字首字母自动归入（sectionOf）。
+// ⚠️ 2026-12-14 起不再收 note：阶段说明由前端从该阶段条目的现算简称 abbr 拼，
+// 静态 note 会跟着上一年抄错（见 examAbbrOf 的注释）。
 // 幂等：key 已存在时返回 created:false，不报错——与 POST /items 的语义一致。
 route('POST', /^\/api\/tree2\/section$/, async (req, res) => {
   requireWrite(req);
@@ -2243,13 +2327,11 @@ route('POST', /^\/api\/tree2\/section$/, async (req, res) => {
   const collection = safeCollection(body.collection);
   const key = String(body.key || '').trim();
   const name = String(body.name || '').trim();
-  const note = String(body.note || '').trim();
   if (!key) throw new HttpError(400, '板块 key 不能为空');
   // key 是虚拟路径（section:A）与前端路由的一部分，只允许字母数字和 CJK
   if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,15}$/u.test(key)) throw new HttpError(400, '板块 key 不合法（字母/数字/中文，≤16 字符）');
   if (key === 'undefined' || key === 'null') throw new HttpError(400, '板块 key 不合法');
   if (name.length > 60) throw new HttpError(400, '板块名太长（≤60 字）');
-  if (note.length > 120) throw new HttpError(400, '板块说明太长（≤120 字）');
   if (!name) throw new HttpError(400, '板块 name 不能为空');
   return writeLibrary(async () => {
     const file = path.join(cfg.data, collection + '.json');
@@ -2258,7 +2340,7 @@ route('POST', /^\/api\/tree2\/section$/, async (req, res) => {
     const manifest = JSON.parse(raw);
     manifest.sections = manifest.sections || {};
     if (manifest.sections[key]) return json(res, 200, { ok: true, created: false, key });
-    manifest.sections[key] = { name, ...(note ? { note } : {}) };
+    manifest.sections[key] = { name };
     // sections 不是统计字段，无需 recalcManifestStats；但清单变了要失效缓存
     await writeJsonAtomic(file, manifest);
     manifestCache.delete(collection);
