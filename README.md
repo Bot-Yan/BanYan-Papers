@@ -112,7 +112,7 @@ $env:PORT = '8788'; npm run dev
 ```
 storage/tree2/
 ├── objects/<前两位>/<sha256>.<ext>   # 最终文件，按内容寻址
-└── tmp/<key>/<i>.part                # 正在接收的分片
+└── tmp/<上传会话哈希>/<i>.part         # 正在接收的分片
 ```
 
 ---
@@ -144,6 +144,13 @@ storage/tree2/
 | GET | `/api/tree2/collections/:collection/matrix` | 学科覆盖矩阵：每条目 × 每科目的 [试卷/答案/听力] 三位标记 |
 | GET | `/api/tree2/collections/:collection/items/:id` | 单个条目子树；`:id` 接受 **folderId 或条目名** |
 | GET | `/api/tree2/search/:collection?q=&kind=` | 站内搜索（文件名 + 拼音首字母链）；`kind` 按文件类型过滤，二者至少给一个 |
+
+**`search` 参数**
+
+- `q`：文件名片段，或「条目 + 目录 + 文件」的拼音首字母链，大小写不敏感。
+- `kind`：按文件类型过滤，取值 `pdf` / `docx` / `sheet` / `slides` / `image` / `audio` / `text` / `archive` / `legacy-doc` / `legacy-ppt` / `other`。
+- `q` 和 `kind` 至少给一个；可以只给 `kind`，即跨集合按类型筛选文件（懒加载的左树也靠它拿到未展开集合的匹配文件）。
+- 返回剪枝后的集合子树：只保留命中文件及其父目录，命中文件在库时带 `o: 1`。
 
 > ⚠️ `collections.json` 只在**构建时**生成，之后上传/删除/建 folder 都不会回写它，
 > 里面的 `items` / `files` 是构建那一刻的快照（实测 2026-12-10：它写 21 条目 / 406 文件，
@@ -181,10 +188,14 @@ storage/tree2/
 |---|---|---|---|
 | GET | `/api/tree2/files/:collection?k=<key>&n=<name>` | 🔑 读 | 读文件，支持 Range（图片/音频可拖动播放）；`?download=1` 走附件下载 |
 | GET | `/api/tree2/zip/:collection/<路径>` | 🔑 读 | 整个文件夹打包成 zip 下载 |
-| PUT | `/api/tree2/files/:collection/part?k=<key>&i=0&n=3` | 🔐 写 | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传） |
+| PUT | `/api/tree2/files/:collection/part?k=<key>&i=0&n=3[&uploadId=<32hex>]` | 🔐 写 | 上传第 i 片（每片 ≤ 8 MB，可乱序、可重传）；`i` 从 0 开始，`n` 为总片数 |
 | POST | `/api/tree2/files/:collection/commit` | 🔐 写 | 合并分片 → 校验 sha256 → 落成 key，顺带写进清单 |
 
 > 同一路径 `/api/tree2/files/:collection`，**带 `k=` 是读、带 `h=` 是探测**，权限档不同，别混。
+>
+> 分片上传建议带 `uploadId`（32 位小写十六进制），**part 与 commit 必须用同一个值**；
+> commit 的 JSON 为 `{key, name, folder, sha256, size, parts, uploadId}`，其中 `folder` 至少包含条目名。
+> 对象已在库时 commit 直接返回 `{ok, key, reused: true}`，不必真正上传分片。
 
 ### 4. 目录整理（🔐 写）
 
@@ -193,7 +204,8 @@ storage/tree2/
 | POST | `/api/tree2/arrange` | 整理：预览与执行共用一组参数，带 `revision` 校验 |
 | POST | `/api/tree2/rename` | 改名 |
 | POST | `/api/tree2/remove` | 下架（含引用检查与对象回收） |
-| POST | `/api/tree2/batch` | 新建集合（已存在则 `created:false`） |
+| POST | `/api/tree2/items` | 新建条目 item（body `{collection, name}`；已存在则 `created:false`） |
+| POST | `/api/tree2/section` | 登记板块 section 定义（body `{collection, key, name}`；幂等；不再接收 `note`） |
 
 ### 5. 管理数据（🔐 写，注意是 GET）
 
