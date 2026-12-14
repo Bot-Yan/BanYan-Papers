@@ -1294,7 +1294,7 @@ const SHARE_PAGE_CSS = `
      padding:6px;border:1px solid var(--t2-line);border-radius:8px;background:var(--t2-field)}
  .t2-landing-word .t2-doc{width:100%;min-width:0;overflow-x:auto;color:#222;color-scheme:light}
  .t2-landing-word .docx-wrapper{width:max-content;margin-inline:auto;padding:0;background:transparent}
- .t2-landing-word .docx-wrapper > section.docx{box-sizing:border-box;margin-bottom:12px}
+ .t2-landing-word .docx-wrapper > section.docx{box-sizing:border-box;margin-bottom:12px;background:#fff;box-shadow:0 2px 10px rgba(30,58,95,.12)}
  .t2-landing-word .docx-wrapper > section.docx:last-child{margin-bottom:0}
  .t2-landing-doc > :is(table,pre){color:var(--t2-ink)}
  @media(max-width:480px){
@@ -1421,7 +1421,7 @@ function sendShareLanding(req, res, { key, name, ext, size, dateLabel, collectio
     preview = `<div id="t2-preview" class="preview t2-landing-doc t2-landing-word" role="region" aria-label="Word 文档预览" tabindex="0">正在渲染 Word 预览…</div>
 <script type="module">
   const host = document.getElementById('t2-preview');
-  import('/js/preview.js?v=20261116-word-layout')
+  import('/js/preview.js?v=20261214-word-pages')
     .then(({ render }) => render(host, ${JSON.stringify(filesUrl)}, ${JSON.stringify('preview' + ext)}))
     .catch(() => { host.textContent = 'Word 预览组件加载失败，请用「下载文件」查看。'; });
 </script>`;

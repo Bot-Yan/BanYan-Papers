@@ -334,9 +334,9 @@ html[data-theme="dark"] .t2-shell.tree-collapsed .t2-tree-toggle { border-color:
 .t2-viewer-body .t2-pdf { display: grid; gap: 14px; justify-items: center; width: 100%; }
 .t2-viewer-body .t2-pdf .t2-pdfpage { background: #fff; box-shadow: 0 4px 24px rgba(0, 0, 0, .45); border-radius: 2px; }
 .t2-viewer-body .t2-pdf canvas { display: block; max-width: 100%; height: auto; }
-.t2-viewer-body .t2-doc { width: 100%; min-width: 0; overflow-x: auto; background: #fff; color: #222; color-scheme: light; }
+.t2-viewer-body .t2-doc { width: 100%; min-width: 0; overflow-x: auto; background: transparent; color: #222; color-scheme: light; }
 .t2-viewer-body .t2-doc .docx-wrapper { width: max-content; margin-inline: auto; background: transparent; padding: 0; }
-.t2-viewer-body .t2-doc .docx-wrapper > section.docx { box-sizing: border-box; box-shadow: var(--v-page-shadow); margin-bottom: 14px; }
+.t2-viewer-body .t2-doc .docx-wrapper > section.docx { box-sizing: border-box; background: #fff; box-shadow: var(--v-page-shadow); margin-bottom: 14px; }
 .t2-vinyl-frame {
   position: fixed; inset: 0; z-index: 81; width: 100%; height: 100%; border: 0;
   background: var(--paper); visibility: hidden; pointer-events: none;

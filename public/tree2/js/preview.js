@@ -3,7 +3,8 @@
 // 和 XMUHub 的 web/assets/preview.js 同一套取舍：
 //   * 四种文件类型四种渲染器，按需加载（首屏不带任何渲染库）；
 //   * PDF 用 pdf.js，页面进入视野才画（1000 页的卷子也不会卡住）；
-//   * Word 用 docx-preview（纯浏览器渲染 OOXML，不需要服务端转 PDF，卷子里的公式/表格原件保留）；
+//   * Word 用 docx-preview（纯浏览器渲染 OOXML，不需要服务端转 PDF，卷子里的公式/表格原件保留），
+//     渲染完按 A4 页高切成一张一张的页，公式（VML 图）改回行内排；
 //   * 从文件内容里渲染出来的 HTML 一律过 sanitize()，再放进页面。
 
 const V = new URL('../vendor', import.meta.url).href;
@@ -368,7 +369,12 @@ async function word(box, blob, note, isCurrent) {
     ignoreLastRenderedPageBreak: true,
   });
   if (!isCurrent()) return;
+  // 分页要量每一块的高度，字体没就绪时量出来的行高会偏，页数就跟着错
+  try { await document.fonts?.ready; } catch { /* 不支持 Font Loading API */ }
+  if (!isCurrent()) return;
   sanitize(host);
+  inlineVmlPictures(host);
+  paginateDocx(host);
   fitWidth(host, host.querySelector('.docx-wrapper'));
   // 有些卷子正文是图片/文本框，docx-preview 渲染出来是空白页；给个提示比静默空白好
   const text = (host.textContent || '').trim();
@@ -379,6 +385,104 @@ async function word(box, blob, note, isCurrent) {
     host.appendChild(p);
   }
   if (!host.querySelector('.docx-wrapper')) note('这份 Word 没有解析出内容，建议下载后查看。');
+}
+
+/**
+ * docx-preview 把 VML 图（MathType 公式就是 w:pict 里的预览图）一律渲染成 block <div>，
+ * 公式和选项都因此被迫换行；Word 里这些对象本来就在行内。改成 inline-block 后
+ * 它们才会和文字、选项排在同一行。
+ */
+function inlineVmlPictures(host) {
+  host.querySelectorAll('.docx-wrapper section span > div').forEach((div) => {
+    if (div.children.length !== 1 || div.firstElementChild.localName !== 'svg') return;
+    // 只有 Word 里本来就在正文行的对象才改 inline-block；绝对定位的形状/水印保持原样
+    const svgStyle = div.firstElementChild.getAttribute('style') || '';
+    if (/position\s*:\s*absolute/i.test(svgStyle) || /position\s*:\s*absolute/i.test(div.getAttribute('style') || '')) return;
+    div.style.display = 'inline-block';
+  });
+}
+
+/**
+ * Word 里没有保存分页（WPS 导出的 docx 常常没有 w:lastRenderedPageBreak），
+ * docx-preview 只能把整篇排成一张无限长的 A4 宽度纸。这里按 docx-preview 给出的
+ * 页面高度，把正文重新切成一张一张的页：页眉、页脚、页面宽度和内边距都保留，
+ * 正文块按顺序填到第一张放不下的地方另起一页。单块比整页还高时不硬拆，
+ * 让这一页自己撑高——宁可页高一点，也不能把内容裁掉。
+ */
+function paginateDocx(host) {
+  const wrapper = host.querySelector('.docx-wrapper');
+  if (!wrapper) return;
+  for (const section of [...wrapper.querySelectorAll(':scope > section.docx')]) paginateSection(section);
+}
+
+function paginateSection(section) {
+  const article = section.querySelector(':scope > article');
+  if (!article) return;
+  const computed = getComputedStyle(section);
+  const pageHeight = parseFloat(computed.minHeight) || parseFloat(computed.height);
+  if (!(pageHeight > 0)) return;
+  if (section.getBoundingClientRect().height <= pageHeight + 1) return;
+
+  // docx-preview 在「连续分节符」下会把同一页拆成多个 <article>。它们的分栏设置
+  // 一样时先合回一个正文容器，再一起分页；不一样就不动，免得打乱版面。
+  const articles = [...section.querySelectorAll(':scope > article')];
+  if (articles.length > 1) {
+    const style = articles[0].getAttribute('style') || '';
+    if (!articles.every((a) => (a.getAttribute('style') || '') === style)) return;
+    for (const extra of articles.slice(1)) {
+      while (extra.firstChild) article.appendChild(extra.firstChild);
+      extra.remove();
+    }
+  }
+  // 多栏排版按块拆页会把栏序打乱，保持原样
+  const columns = getComputedStyle(article).columnCount;
+  if (columns && columns !== 'auto' && columns !== '1') return;
+
+  const nodes = [...article.childNodes].filter((n) => n.nodeType === 1 || (n.nodeType === 3 && n.nodeValue.trim()));
+  if (!nodes.length) return;
+
+  // 脚注/尾注（docx-preview 渲染成 section 末尾的 <ol>）只保留一份放到最后一页；
+  // 否则新页克隆 section 子节点时会把每条注释复制到每一页上。
+  const notes = [...section.children].filter((el) => el.localName === 'ol');
+  for (const note of notes) note.remove();
+
+  const sectionChildren = [...section.children];
+  const articleAttrs = [...article.attributes];
+  article.replaceChildren();
+
+  let page = section;
+  let pageArticle = article;
+  let count = 0;
+  const fits = () => page.getBoundingClientRect().height <= pageHeight + 0.5;
+
+  for (const node of nodes) {
+    pageArticle.appendChild(node);
+    count += 1;
+    if (fits()) continue;
+    if (count === 1) continue; // 单块超过整页：这一页撑高，不丢内容
+    pageArticle.removeChild(node);
+    count -= 1;
+
+    const next = section.cloneNode(false);
+    const nextArticle = document.createElement('article');
+    for (const attr of articleAttrs) nextArticle.setAttribute(attr.name, attr.value);
+    for (const child of sectionChildren) {
+      if (child === article) next.appendChild(nextArticle);
+      else next.appendChild(child.cloneNode(true));
+    }
+    page.after(next);
+    page = next;
+    pageArticle = nextArticle;
+    pageArticle.appendChild(node);
+    count = 1;
+  }
+
+  if (!notes.length) return;
+  const footer = page.querySelector(':scope > footer');
+  for (const note of notes) {
+    if (footer) page.insertBefore(note, footer);
+    else page.appendChild(note);
+  }
 }
 
 function fitWidth(host, inner) {
