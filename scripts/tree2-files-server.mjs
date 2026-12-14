@@ -1421,7 +1421,7 @@ function sendShareLanding(req, res, { key, name, ext, size, dateLabel, collectio
     preview = `<div id="t2-preview" class="preview t2-landing-doc t2-landing-word" role="region" aria-label="Word 文档预览" tabindex="0">正在渲染 Word 预览…</div>
 <script type="module">
   const host = document.getElementById('t2-preview');
-  import('/js/preview.js?v=20261214-word-pages3')
+  import('/js/preview.js?v=20261214-word-pages4')
     .then(({ render }) => render(host, ${JSON.stringify(filesUrl)}, ${JSON.stringify('preview' + ext)}))
     .catch(() => { host.textContent = 'Word 预览组件加载失败，请用「下载文件」查看。'; });
 </script>`;

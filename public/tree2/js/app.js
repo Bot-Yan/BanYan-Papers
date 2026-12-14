@@ -7,7 +7,7 @@
 
 // 版本号：改动这三个文件时同步递增，让浏览器一定拿到新的（见 index.html 里的 ?v=）。
 import { listCollections, loadCollectionIndex, loadItem, searchCollection, resolveFavorites, fileUrl, fetchBytes, pref, apiBase, apiOriginLabel } from './api.js?v=20261130-fav';
-import { kindOf, canRender, extOf, render, disposePdf, disposeWord } from './preview.js?v=20261214-word-pages3';
+import { kindOf, canRender, extOf, render, disposePdf, disposeWord } from './preview.js?v=20261214-word-pages4';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 

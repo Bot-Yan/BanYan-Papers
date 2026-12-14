@@ -372,9 +372,17 @@ async function word(box, blob, note, isCurrent) {
   // 分页要量每一块的高度，字体没就绪时量出来的行高会偏，页数就跟着错
   try { await document.fonts?.ready; } catch { /* 不支持 Font Loading API */ }
   if (!isCurrent()) return;
+  const watermark = await analyzeHeaderWatermark(blob);
+  if (!isCurrent()) return;
+  const rawSectionCount = host.querySelectorAll('.docx-wrapper > section.docx').length;
   sanitize(host);
   expandVmlTextboxes(host);
+  applyHeaderWatermark(host, watermark);
   inlineVmlPictures(host);
+  // 已经按 Word 分节切成多页的文档（每节一页）不再动行距：docx-preview 对这些
+  // 分节往往已经偏高，再放大行距会把 14 页撑成 27 页。只有整篇一个流式节时，
+  // 才用 Word 的行距校正把原本挤在一起的段距还原回来。
+  if (rawSectionCount === 1) scaleWordLineHeights(host);
   paginateDocx(host);
   numberPages(host);
   fitWidth(host, host.querySelector('.docx-wrapper'));
@@ -401,6 +409,124 @@ function inlineVmlPictures(host) {
     const svgStyle = div.firstElementChild.getAttribute('style') || '';
     if (/position\s*:\s*absolute/i.test(svgStyle) || /position\s*:\s*absolute/i.test(div.getAttribute('style') || '')) return;
     div.style.display = 'inline-block';
+  });
+}
+
+/**
+ * 从 docx 的页眉 XML 读出图片水印的锚点位置和水印亮度效果。
+ * 只在「整份文档只有一个页眉部件、里面只有一张 behindDoc 的锚定图」时返回，
+ * 避免把普通页眉 logo 也当成水印搬走。
+ */
+async function analyzeHeaderWatermark(blob) {
+  try {
+    const zip = await window.JSZip.loadAsync(blob);
+    const names = Object.keys(zip.files).filter((n) => /^word\/header\d*\.xml$/i.test(n));
+    if (names.length !== 1) return null;
+    const xml = await zip.file(names[0]).async('string');
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) return null;
+    const all = [...doc.getElementsByTagName('*')];
+    const anchors = all.filter((el) => el.localName === 'anchor');
+    if (anchors.length !== 1) return null;
+    const anchor = anchors[0];
+    if (anchor.getAttribute('behindDoc') !== '1') return null;
+    const descendants = [...anchor.getElementsByTagName('*')];
+    const pos = (tag) => {
+      const el = descendants.find((x) => x.localName === tag);
+      if (!el) return null;
+      const kids = [...el.getElementsByTagName('*')];
+      const align = kids.find((x) => x.localName === 'align')?.textContent?.trim() || '';
+      const offsetText = kids.find((x) => x.localName === 'posOffset')?.textContent?.trim() || '';
+      const offset = offsetText === '' ? null : Number(offsetText);
+      return { relativeFrom: el.getAttribute('relativeFrom') || '', align, offset: Number.isFinite(offset) ? offset : null };
+    };
+    const lum = descendants.find((x) => x.localName === 'lum');
+    return {
+      posH: pos('positionH'),
+      posV: pos('positionV'),
+      washed: Boolean(lum),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Word 的页眉水印是 behindDoc 的浮动图（positionV 往往相对版心底对齐），
+ * docx-preview 会把它当普通页眉内容放在顶部；而且会丢掉 a:lum 的「冲淡」效果，
+ * 灰度比 Word 深得多。这里把它搬到页面底部的锚点，并还原浅淡水印。
+ */
+function applyHeaderWatermark(host, info) {
+  if (!info || !info.posH || !info.posV) return;
+  if (!['margin', 'page'].includes(info.posH.relativeFrom) || !['margin', 'page'].includes(info.posV.relativeFrom)) return;
+  const wrapper = host.querySelector('.docx-wrapper');
+  if (!wrapper) return;
+  for (const section of wrapper.querySelectorAll(':scope > section.docx')) {
+    const header = section.querySelector(':scope > header');
+    if (!header) continue;
+    const imgs = [...header.querySelectorAll('img')];
+    if (imgs.length !== 1) continue;
+    if ((header.textContent || '').trim()) continue;
+    const img = imgs[0];
+    const holder = img.parentElement;
+    if (!holder || holder.localName !== 'div' || holder.children.length !== 1) continue;
+    const holderStyle = holder.getAttribute('style') || '';
+    if (!/width\s*:\s*0/.test(holderStyle) || !/height\s*:\s*0/.test(holderStyle)) continue;
+
+    const cs = getComputedStyle(section);
+    const pageW = parseFloat(cs.width) || section.getBoundingClientRect().width;
+    const pageH = parseFloat(cs.minHeight) || parseFloat(cs.height);
+    if (!(pageW > 0 && pageH > 0)) continue;
+    const padL = parseFloat(cs.paddingLeft), padR = parseFloat(cs.paddingRight);
+    const padT = parseFloat(cs.paddingTop), padB = parseFloat(cs.paddingBottom);
+    const ir = img.getBoundingClientRect();
+    const w = ir.width, h = ir.height;
+    if (!(w && h)) continue;
+    const area = (pos, isX) => pos.relativeFrom === 'page'
+      ? { start: 0, size: isX ? pageW : pageH }
+      : { start: isX ? padL : padT, size: isX ? pageW - padL - padR : pageH - padT - padB };
+    const place = (pos, isX, size) => {
+      const a = area(pos, isX);
+      if (pos.align === 'center') return a.start + (a.size - size) / 2;
+      if (pos.align === 'bottom' || pos.align === 'right') return a.start + a.size - size;
+      if (pos.align === 'top' || pos.align === 'left') return a.start;
+      if (Number.isFinite(pos.offset)) return a.start + pos.offset / 9525;
+      return a.start;
+    };
+    const x = place(info.posH, true, w);
+    const y = place(info.posV, false, h);
+
+    section.style.isolation = 'isolate';
+    holder.remove();
+    section.appendChild(holder);
+    Object.assign(holder.style, {
+      position: 'absolute',
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+      margin: '0',
+      zIndex: '-1',
+      pointerEvents: 'none',
+    });
+    // Word 的图片冲淡（水印）会让图案接近浅灰；实测约 18% 不透明度
+    if (info.washed) holder.style.opacity = '0.18';
+  }
+}
+
+const WORD_LINE_SCALE = 1.35;
+
+/**
+ * docx-preview 把 Word 的「1.5 倍行距」直接翻成 CSS line-height:1.5。
+ * Word 的 1.5 倍是「1.5 × 单倍行高」，单倍行高（中文字体约 1.4 倍字号）比字号大，
+ * 所以 CSS 这版整体行距偏紧：同样一页会比 Word 多塞题，页边界和 Word 对不上。
+ * 只改 lineRule=auto 产生的无单位 line-height，固定值（pt）和页眉页脚不动。
+ */
+function scaleWordLineHeights(host) {
+  host.querySelectorAll('.docx-wrapper section.docx *').forEach((el) => {
+    if (el.closest('header, footer')) return;
+    const lh = el.style.lineHeight;
+    if (/^\d*\.?\d+$/.test(lh)) el.style.lineHeight = String(+(parseFloat(lh) * WORD_LINE_SCALE).toFixed(3));
   });
 }
 
@@ -470,10 +596,26 @@ function expandVmlTextboxes(host) {
 
     // 段落里还有别的内容，或者形状还画了图：保留原段落，只把框内文字放到框后面
     for (const svg of svgs) {
-      const span = textboxSpan(svg, true);
-      if (!span.childNodes.length) continue;
+      const label = textboxSpan(svg, true);
+      if (!label.childNodes.length) continue;
       const holder = svg.parentElement?.localName === 'div' ? svg.parentElement : svg;
-      holder.after(span);
+      // 命题文档里的「(第16题图)」这类图注文本框画在图片下方；docx-preview 按 XML 顺序
+      // 把它排在图片前面，看起来就和题图错位了。有后续图片时把图注放到图片下面并居中。
+      const labelText = (label.textContent || '').trim();
+      let figure = null;
+      if (/^[（(].*(?:题图|图\s*\d+).*[）)]$/.test(labelText)) {
+        figure = [...p.querySelectorAll('img')].find(
+          (img) => holder.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+      }
+      const figureRun = figure?.closest('span');
+      if (figureRun && p.contains(figureRun) && figureRun !== holder.closest('span')) {
+        figureRun.after(label);
+        label.style.display = 'block';
+        label.style.textAlign = 'center';
+      } else {
+        holder.after(label);
+      }
     }
   }
 }
