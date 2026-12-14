@@ -691,6 +691,11 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
           tree: { n: 'T8联考（2025.12）~2026届高三12月质量联合测评', t: 'd', folderId: '3', c: [] } },
         { name: 'Z【英语】湖北华中师大附中2027届高三第一学期期中考', section: 'Z',
           tree: { n: 'Z【英语】湖北华中师大附中2027届高三第一学期期中考', t: 'd', folderId: '4', c: [] } },
+        // 原始条目名末尾的「~ / ～」是标记，不能带进简称（阶段页标题行）
+        { name: 'B1金科10月联考~（2025.10）福建百校10月联考', section: 'B',
+          tree: { n: 'B1金科10月联考~（2025.10）福建百校10月联考', t: 'd', folderId: '5', c: [] } },
+        { name: 'C3名校联盟第一学期期中～（2025.11）2026届高三上学期期中联合考试（名校联盟 命）', section: 'C',
+          tree: { n: 'C3名校联盟第一学期期中～（2025.11）2026届高三上学期期中联合考试', t: 'd', folderId: '6', c: [] } },
       ],
     }));
 
@@ -704,6 +709,11 @@ fs.createWriteStream = (file, ...args) => basename(file).startsWith('${blockedSt
     // T8 不是批次编号（批次只到 A-H / Z），不能被剥掉
     assert.equal(abbr('T8联考（2025.12）~2026届高三年级12月质量联合测评（语数英）T8联盟 命'), 'T8联考');
     assert.equal(abbr('Z【英语】湖北华中师大附中2027届高三第一学期期中考'), '【英语】湖北华中师大附中');
+    // 简称不显示条目名里的 ~ / ～ 标记
+    assert.equal(abbr('B1金科10月联考~（2025.10）福建百校10月联考'), '金科10月联考');
+    assert.equal(abbr('C3名校联盟第一学期期中～（2025.11）2026届高三上学期期中联合考试（名校联盟 命）'), '名校联盟第一学期期中');
+    // 条目原名保持不变
+    assert.ok(byName.has('B1金科10月联考~（2025.10）福建百校10月联考'));
 
     // kinds 按真实文件树现算，不读清单里过期的 999
     assert.equal(idx.body.kinds.pdf, 2, `kinds.pdf 应现算为 2，实际 ${idx.body.kinds.pdf}`);

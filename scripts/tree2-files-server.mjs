@@ -570,14 +570,16 @@ const isProvincial = (name) => !SECTION_ORDER.includes(String(name[0] || '').toU
  */
 const examAbbrOf = (name) => {
   const s = String(name || '').trim();
+  // 原始条目名常带「~ / ～」标记（如「金科10月联考~（2025.10）…」），简称里不显示
+  const tidy = (t) => t.replace(/^[\s~～]+|[\s~～]+$/g, '');
   // 批次编号：A1..H12 / Z（Z 常跟【学科】），不要误伤以字母开头的考试名（T8联考…）
   const rest = s.replace(/^[A-HZ]\d+\s*/, '').replace(/^Z(?=[【\u4e00-\u9fa5])/, '').trim();
   // 日期括号（允许区间，如（2026.3.30-4.1））
   const byDate = /^(.*?)[（(]\s*\d{4}\s*[.\-/年]\s*\d{1,2}[^（）()]{0,24}[）)]/.exec(rest);
-  if (byDate && byDate[1].trim()) return byDate[1].trim();
+  if (byDate && tidy(byDate[1])) return tidy(byDate[1]);
   const byYear = /^(.*?)(?=\d{4}届)/.exec(rest);
-  if (byYear && byYear[1].trim()) return byYear[1].trim();
-  return rest || s;
+  if (byYear && tidy(byYear[1])) return tidy(byYear[1]);
+  return tidy(rest) || s;
 };
 
 /**

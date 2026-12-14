@@ -82,12 +82,14 @@ const extBadge = (name) => {
  */
 function examAbbr(name) {
   const s = String(name || '').trim();
+  // 条目名里的「~ / ～」只是原始标记（如「金科10月联考~（2025.10）…」），简称不显示
+  const tidy = (t) => t.replace(/^[\s~～]+|[\s~～]+$/g, '');
   const rest = s.replace(/^[A-HZ]\d+\s*/, '').replace(/^Z(?=[【\u4e00-\u9fa5])/, '').trim();
   const byDate = /^(.*?)[（(]\s*\d{4}\s*[.\-/年]\s*\d{1,2}[^（）()]{0,24}[）)]/.exec(rest);
-  if (byDate && byDate[1].trim()) return byDate[1].trim();
+  if (byDate && tidy(byDate[1])) return tidy(byDate[1]);
   const byYear = /^(.*?)(?=\d{4}届)/.exec(rest);
-  if (byYear && byYear[1].trim()) return byYear[1].trim();
-  return rest || s;
+  if (byYear && tidy(byYear[1])) return tidy(byYear[1]);
+  return tidy(rest) || s;
 }
 
 /** 某阶段的考试简称列表（阶段页标题行 / 首页阶段卡片共用）。 */
